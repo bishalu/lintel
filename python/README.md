@@ -48,7 +48,8 @@ shell shebang that the list misses: rename it to `<name>.sh`, or have the owner 
   A new violation is fixed, not baselined.
 
 ## Suppressions
-Every new suppression comment (`noqa`, `ruff: ignore`, `type: ignore`, `pyright: ignore`, `eslint-disable*`,
+Every new or edited suppression comment (`noqa` in any case, `ruff: ignore`, `type: ignore`, `pyright: ignore` or a
+`pyright: report...=` override, `eslint-disable*`,
 `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `ast-grep-ignore`) in a source file, including extensionless shell
 scripts, needs the repo owner's approval (`LINTEL_OWNER=1`) and a reason and a last valid day:
 - Ruff: `# noqa: E501  reason=generated table; until=2027-01-01`
@@ -57,24 +58,30 @@ scripts, needs the repo owner's approval (`LINTEL_OWNER=1`) and a reason and a l
 - TypeScript: `// @ts-expect-error -- upstream type is wrong; until=2027-01-01`
 - ast-grep: `# ast-grep-ignore: anchored-process-match  reason=...; until=...`
 
-Comments are counted per file, so moving one is fine. A comment without a reason and a date fails even with approval,
+Comments are compared per file by their text, so moving one within a file is fine; changing its rule, reason or date
+is a new comment. A comment without a reason and a date fails even with approval,
 except `reason=baseline` from the adoption commit. Once `until=` has passed the commit fails, wherever the comment is:
 fix the code and delete the suppression, or the owner extends the date. Instead of suppressing, fix the code; if the
 rule is wrong, fix it in lintel.
 
 ## Lint config
 A change to `ruff.toml`, `.ruff.toml`, `eslint.config.*`, `pyrightconfig.json`, `.dependency-cruiser.*`,
-`.importlinter`, `knip.json`, `sgconfig.yml`, `.pre-commit-config.yaml`, `.gitmodules`, the `.lint-config` pin
-(upgrading lintel), `scripts/check` (the gate) or anything under `.claude/` needs `LINTEL_OWNER=1`, tightening
-included. `tsconfig*.json` needs it only when a strict flag is turned off; `pyproject.toml` only when `[tool.ruff]`,
-`[tool.pyright]`, `[tool.importlinter]` or `[tool.lintel]` changes. Instead, fix the code, or fix the rule in lintel.
+`.importlinter`, `knip.json`, `sgconfig.yml`, `vite.config.*`, `vitest.config.*`, `.pre-commit-config.yaml`,
+`.gitmodules`, the `.lint-config` pin (upgrading lintel), `scripts/check` (the gate) or anything under `.claude/`
+needs `LINTEL_OWNER=1`, tightening included. `tsconfig*.json` needs it when a strict flag is turned off or
+`include`, `exclude`, `files` or `extends` changes; `pyproject.toml` when `[tool.ruff]`, `[tool.pyright]`,
+`[tool.importlinter]`, `[tool.lintel]`, `[tool.vulture]` or `[tool.pytest]` changes; `package.json` when a `scripts`
+entry changes, since those are the gate's steps (dependency edits stay open). Instead, fix the code, or fix the rule
+in lintel.
 
 ## Owner approval
 `LINTEL_OWNER=1` is the repo owner's switch, set by hand in their own terminal; agents never set it (repo-template's
 Claude Code hook refuses any command that names it). It allows a baseline creation (adoption), a new suppression in
 the required format, and a lint-config change, and the guard prints each thing it allowed. The pre-push stage
-re-checks every pushed commit (`baseline_guard.py --pre-push`), so a commit made with `--no-verify` is caught, and an
-owner-approved commit is pushed with `LINTEL_OWNER=1 git push`.
+re-checks each pushed commit that no remote has yet, against its parent (`baseline_guard.py --pre-push`), so a
+commit made with `--no-verify` is caught, and an owner-approved commit is pushed with `LINTEL_OWNER=1 git push`.
+Merge commits are skipped: what they bring in was checked on its own branch, so merging the owner's approved changes
+from main needs nothing. The pre-commit framework passes the hook one pushed ref, so push one branch at a time.
 
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly

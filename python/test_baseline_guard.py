@@ -148,6 +148,28 @@ class BaselineGuard(unittest.TestCase):
         self.write("NOTES.md", "Never add `# noqa` or `eslint-disable` to new code. Or `# noqa` again.\n")
         self.assertPasses(self.guard())
 
+    def test_suppressions_are_found_whatever_the_users_diff_prefix_config(self):
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+            with self.subTest(key=key):
+                result = self.guard(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=key, GIT_CONFIG_VALUE_0="true")
+                self.assertFails(result, "app.py", "lacks")
+
+    def test_editing_an_existing_suppression_needs_the_owner(self):
+        self.write("app.py", f"x = 1  # noqa: E501  reason=long url; {PAST}\n")
+        self.commit("expired exception")
+        for edited in (f"x = 1  # noqa: E501  reason=long url; {FUTURE}\n",
+                       f"x = 1  # noqa: S603  reason=long url; {PAST}\n", f"x = 1  # noqa  reason=all; {FUTURE}\n"):
+            with self.subTest(edited=edited):
+                self.write("app.py", edited)
+                self.assertFails(self.guard(), "app.py", "needs the owner")
+
+    def test_uppercase_noqa_and_pyright_rule_overrides_are_suppressions(self):
+        for line in ("import os  # NOQA: F401\n", "# pyright: reportUnknownMemberType=false\n"):
+            with self.subTest(line=line):
+                self.write("app.py", "x = 1\n" + line)
+                self.assertFails(self.guard(), "app.py", "lacks")
+
     # lint config
 
     def test_any_lint_config_change_needs_the_owner(self):
@@ -170,6 +192,23 @@ class BaselineGuard(unittest.TestCase):
         self.write("tools/lint/rules/x.yml", "id: x\n")
         self.assertPasses(self.guard())
 
+    def test_gate_steps_in_package_json_and_tool_tables_need_the_owner(self):
+        self.write("package.json", {"name": "a", "scripts": {"lint": "eslint ."}, "devDependencies": {"x": "1"}})
+        self.write("pyproject.toml", '[project]\nname = "a"\n')
+        self.commit("manifests")
+        self.write("package.json", {"name": "a", "scripts": {"lint": "eslint ."}, "devDependencies": {"x": "2"}})
+        self.assertPasses(self.guard())
+        self.write("package.json", {"name": "a", "scripts": {"lint": "eslint . || true"}, "devDependencies": {"x": "1"}})
+        self.assertFails(self.guard(), "package.json: scripts.lint changed", "LINTEL_OWNER=1")
+        self.write("package.json", {"name": "a", "scripts": {"lint": "eslint ."}, "devDependencies": {"x": "1"}})
+        for table in ('[tool.pytest.ini_options]\naddopts = "-k nothing"\n', '[tool.vulture]\nexclude = ["src/"]\n'):
+            with self.subTest(table=table):
+                self.write("pyproject.toml", '[project]\nname = "a"\n' + table)
+                self.assertFails(self.guard(), "pyproject.toml", "tool.")
+        self.write("pyproject.toml", '[project]\nname = "a"\n')
+        self.write("vitest.config.ts", "export default {}\n")
+        self.assertFails(self.guard(), "vitest.config.ts")
+
     def test_moving_the_lintel_submodule_needs_the_owner(self):
         rules = new_repo()
         git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
@@ -188,8 +227,10 @@ class BaselineGuard(unittest.TestCase):
         self.write("tsconfig.json", {"compilerOptions": {"strict": True, "target": "es2022"}})
         self.write("web/tsconfig.app.json", {"compilerOptions": {"noUncheckedIndexedAccess": True}})
         self.commit("ts")
-        self.write("tsconfig.json", {"compilerOptions": {"strict": True, "target": "es2024"}, "include": ["src"]})
+        self.write("tsconfig.json", {"compilerOptions": {"strict": True, "target": "es2024"}})
         self.assertPasses(self.guard())
+        self.write("tsconfig.json", {"compilerOptions": {"strict": True, "target": "es2024"}, "exclude": ["src/legacy"]})
+        self.assertFails(self.guard(), "tsconfig.json", "exclude changed")
         self.write("tsconfig.json", {"compilerOptions": {"strict": False, "target": "es2024"}})
         self.assertFails(self.guard(), "tsconfig.json", "strict")
         self.assertPasses(self.guard(LINTEL_OWNER="1"), "allowed")
@@ -238,6 +279,28 @@ class BaselineGuard(unittest.TestCase):
         git(self.dir, "update-ref", "-d", "refs/remotes/origin/main")
         result = self.guard("--pre-push", PRE_COMMIT_FROM_REF=Z40, PRE_COMMIT_TO_REF=head)
         self.assertFails(result, "app.py", "feature.py")
+
+
+    def test_pre_push_checks_only_commits_not_already_on_a_remote(self):
+        pushed = git(self.dir, "rev-parse", "HEAD")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("feature.py", "y = 1\n")
+        self.commit("feature work")
+        git(self.dir, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        feature_tip = git(self.dir, "rev-parse", "HEAD")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("ruff.toml", "line-length = 120\n")
+        self.commit("owner-approved config on main")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.dir, "checkout", "-q", "feature")
+        git(self.dir, "merge", "-q", "--no-edit", "main")
+        head = git(self.dir, "rev-parse", "HEAD")
+        self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature_tip, PRE_COMMIT_TO_REF=head))
+        self.write("feature.py", "import os  # noqa: F401\n")
+        head = self.commit("sneak after the merge")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature_tip, PRE_COMMIT_TO_REF=head),
+                         "feature.py")
+        self.assertNotEqual(pushed, head)
 
 
 if __name__ == "__main__":
