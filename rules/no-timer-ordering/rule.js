@@ -2,7 +2,8 @@ import { docsUrl } from '../../lib/shared.js';
 
 const NAME = 'no-timer-ordering';
 
-const isZeroDelay = (args) => args.length === 1 || (args[1].type === 'Literal' && args[1].value === 0);
+const isZeroDelay = (args) =>
+  args.length === 1 || (args.length > 1 && args[1].type === 'Literal' && args[1].value === 0);
 const isSetTimeout = (callee) =>
   (callee.type === 'Identifier' && callee.name === 'setTimeout') ||
   (callee.type === 'MemberExpression' && !callee.computed && callee.property.name === 'setTimeout');
@@ -22,7 +23,7 @@ export default {
   create(context) {
     return {
       CallExpression(node) {
-        if (isSetTimeout(node.callee) && node.arguments.length > 0 && isZeroDelay(node.arguments)) {
+        if (isSetTimeout(node.callee) && isZeroDelay(node.arguments)) {
           context.report({ node, messageId: 'timer' });
         }
       },

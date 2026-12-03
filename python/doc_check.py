@@ -11,18 +11,35 @@ Usage: python3 -I .lint-config/python/doc_check.py
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-DOCS = "https://github.com/bishalu/lintel/blob/v0.2.0/python/README.md#doc-check"
 AGENTS_MAX_LINES = 100
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)")
 CODE_SPAN = re.compile(r"`[^`]*`")
 FENCE = re.compile(r"^\s*(```|~~~)")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+LINK_TEXT = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+EMPHASIS = re.compile(r"\*+|(?<!\w)_+|_+(?!\w)")
+
+
+class LintelPackage:
+    @staticmethod
+    def parse(raw: object) -> str:
+        """lintel's package.json: its version, so README links point at the docs of the running release."""
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if not isinstance(version, str):
+            raise ValueError("lintel's package.json has no version")
+        return version
+
+
+VERSION = LintelPackage.parse(json.loads((Path(__file__).resolve().parents[1] / "package.json").read_text()))
+DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION}/python/README.md#doc-check"
 
 
 def tracked_markdown() -> list[Path]:
@@ -30,24 +47,27 @@ def tracked_markdown() -> list[Path]:
     return [Path(p) for p in out.decode().split("\0") if p]
 
 
-def prose_lines(text: str) -> list[tuple[int, str]]:
+def unfenced_lines(text: str) -> list[tuple[int, str]]:
     lines, fenced = [], False
     for number, line in enumerate(text.splitlines(), 1):
         if FENCE.match(line):
             fenced = not fenced
         elif not fenced:
-            lines.append((number, CODE_SPAN.sub("", line)))
+            lines.append((number, line))
     return lines
 
 
 def slug(heading: str) -> str:
-    text = re.sub(r"[`*_]|\[([^\]]*)\]\([^)]*\)", r"\1", heading).strip().lower()
-    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text))
+    """GitHub's heading anchor: code spans keep their text; link targets and emphasis markers drop."""
+    parts = re.split(f"({CODE_SPAN.pattern})", heading)
+    text = "".join(p[1:-1] if p.startswith("`") else EMPHASIS.sub("", LINK_TEXT.sub(r"\1", p)) for p in parts)
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.strip().lower()))
 
 
+@functools.cache
 def anchors(path: Path) -> set[str]:
     found: set[str] = set()
-    for _, line in prose_lines(path.read_text(encoding="utf-8")):
+    for _, line in unfenced_lines(path.read_text(encoding="utf-8")):
         match = HEADING.match(line)
         if match:
             base = slug(match.group(1))
@@ -61,8 +81,8 @@ def anchors(path: Path) -> set[str]:
 
 def dead_links(doc: Path) -> list[str]:
     problems = []
-    for number, line in prose_lines(doc.read_text(encoding="utf-8")):
-        for target in LINK.findall(line):
+    for number, line in unfenced_lines(doc.read_text(encoding="utf-8")):
+        for target in LINK.findall(CODE_SPAN.sub("", line)):
             if SCHEME.match(target):
                 continue
             path_part, _, anchor = target.partition("#")

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import re
@@ -33,8 +34,6 @@ from collections import Counter
 from pathlib import Path
 from typing import cast
 
-VERSION = re.search(r'"version"\s*:\s*"([^"]+)"', (Path(__file__).resolve().parents[1] / "package.json").read_text())
-DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION and VERSION.group(1)}/python/README.md"
 HINTS = {
     "baselines": "Baselines only shrink: fix the code instead. Creating one is the owner's adoption step.",
     "suppressions": "Fix the code instead of suppressing it. A new suppression needs the owner and `reason=...; "
@@ -72,6 +71,7 @@ def read(ref: str | None, path: str) -> str:
         return ""
 
 
+@functools.cache
 def is_source(ref: str | None, path: str) -> bool:
     return path.endswith(SOURCE_SUFFIXES) or (Path(path).suffix == "" and bool(SHELL_SHEBANG.match(read(ref, path))))
 
@@ -87,6 +87,20 @@ def json_object(value: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object, got {type(value).__name__}")
     return cast("dict[str, object]", value)
+
+
+class LintelPackage:
+    @staticmethod
+    def parse(raw: object) -> str:
+        """lintel's package.json: its version, so README links point at the docs of the running release."""
+        version = json_object(raw).get("version")
+        if not isinstance(version, str):
+            raise ValueError("lintel's package.json has no version")
+        return version
+
+
+VERSION = LintelPackage.parse(json.loads((Path(__file__).resolve().parents[1] / "package.json").read_text()))
+DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION}/python/README.md"
 
 
 class EslintSuppressions:
@@ -117,9 +131,12 @@ def eslint_counts(text: str) -> Counter[tuple[str, str]] | None:
         return None
 
 
-def config_change(path: str, before: str, after: str) -> list[str]:
-    """What a lint-config edit changed that needs the owner; [] when it needs nothing."""
+def config_change(path: str, base: str, head: str | None) -> list[str]:
+    """What a lint-config edit changed that needs the owner; [] when it needs nothing. Reads only files it compares."""
     name = Path(path).name
+    if not (name.startswith("tsconfig") and name.endswith(".json")) and name != "pyproject.toml":
+        return ["changed"] if LINT_CONFIG.search(path) else []
+    before, after = read(base, path), read(head, path)
     try:
         if name.startswith("tsconfig") and name.endswith(".json"):
             old, new = (CompilerOptions.parse(json.loads(re.sub(r"^\s*//.*$|/\*[\s\S]*?\*/|,(?=\s*[}\]])", "",
@@ -130,22 +147,23 @@ def config_change(path: str, before: str, after: str) -> list[str]:
             return [f"[tool.{t}] changed" for t in PYPROJECT_TABLES if old.get(t) != new.get(t)]
     except ValueError:
         return ["changed (could not parse it to compare)"]
-    return ["changed"] if LINT_CONFIG.search(path) else []
 
 
 def changed_files(refs: list[str], head: str | None, problems: Findings, owner_items: Findings) -> None:
     for line in git("diff", "--name-status", "--no-renames", *refs).splitlines():
         status, path = line.split("\t", 1)
-        before, after = read(refs[0], path), read(head, path)
         if Path(path).name != "eslint-suppressions.json":
-            owner_items += [("lint-config", f"{path}: {change}") for change in config_change(path, before, after)]
-        elif status == "A":
+            owner_items += [("lint-config", f"{path}: {change}") for change in config_change(path, refs[0], head)]
+            continue
+        if status == "A":
             owner_items.append(("baselines", f"{path}: created"))
-        elif status == "D" or (new := eslint_counts(after)) is None:
+            continue
+        new = None if status == "D" else eslint_counts(read(head, path))
+        if new is None:
             problems.append(("baselines", f"{path}: {'deleted' if status == 'D' else 'malformed'}. "
                                           f"Restore it: git checkout {refs[0]} -- ':/{path}'"))
         else:
-            old = eslint_counts(before) or Counter()
+            old = eslint_counts(read(refs[0], path)) or Counter()
             problems += [("baselines", f"{path}: {f} [{r}] {old[(f, r)]} -> {n}")
                          for (f, r), n in new.items() if n > old[(f, r)]]
 
@@ -161,14 +179,14 @@ def suppression_changes(refs: list[str], head: str | None, problems: Findings, o
             path = line[6:] if line.startswith("+++ b/") and is_source(head, line[6:]) else None
         elif path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
             (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
-    for path, comments in sorted(added.items()):
-        gone = removed.get(path, Counter())
+    for file, comments in sorted(added.items()):
+        gone = removed.get(file, Counter())
         new = comments - gone
         for comment in new:
             if not (EXCEPTION.search(comment) and until(comment)) and not (owner and "reason=baseline" in comment):
-                problems.append(("suppressions", f"{path}: `{comment}` lacks `reason=...; until=YYYY-MM-DD`"))
+                problems.append(("suppressions", f"{file}: `{comment}` lacks `reason=...; until=YYYY-MM-DD`"))
         if comments.total() > gone.total():
-            owner_items += [("suppressions", f"{path}: `{comment}`") for comment in new.elements()]
+            owner_items += [("suppressions", f"{file}: `{comment}`") for comment in new.elements()]
 
 
 def expired(head: str | None, problems: Findings) -> None:

@@ -54,6 +54,12 @@ class DocCheckTest(unittest.TestCase):
         result = run(self.repo)
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_heading_slugs_match_github(self) -> None:
+        self.write("docs/rules.md", "# Rules\n\n[a](#lintel_owner-switch) [b](#snake_case-names) [c](#bold-heading)\n\n"
+                   "## `LINTEL_OWNER` switch\n\n## snake_case names\n\n## **Bold** _heading_\n")
+        result = run(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_external_links_and_untracked_files_ignored(self) -> None:
         self.write("README.md", "# R\n\n[site](https://example.com/x.md) [mail](mailto:a@example.com)\n")
         (self.repo / "scratch.md").write_text("[dead](nope.md)\n")

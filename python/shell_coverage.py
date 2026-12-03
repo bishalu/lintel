@@ -11,15 +11,29 @@ Usage: python3 -I .lint-config/python/shell_coverage.py
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-DOCS = "https://github.com/bishalu/lintel/blob/v0.2.0/python/README.md#shell-scripts"
 SHELL_SHEBANG = re.compile(rb"^#!\s*\S*/(?:env\s+)?(?:ba|z|da|k)?sh\b")
 FLOW_LIST = re.compile(r"^\s+bash:\s*\[([^\]]*)\]", re.M)
 BLOCK_LIST = re.compile(r"^(\s+)bash:\s*\n((?:\1\s+-\s*.+\n?)+)", re.M)
+
+
+class LintelPackage:
+    @staticmethod
+    def parse(raw: object) -> str:
+        """lintel's package.json: its version, so README links point at the docs of the running release."""
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if not isinstance(version, str):
+            raise ValueError("lintel's package.json has no version")
+        return version
+
+
+VERSION = LintelPackage.parse(json.loads((Path(__file__).resolve().parents[1] / "package.json").read_text()))
+DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION}/python/README.md#shell-scripts"
 
 
 def bash_globs(config: Path) -> list[str]:
@@ -45,7 +59,7 @@ def unlisted_scripts() -> list[str]:
             continue
         with path.open("rb") as handle:
             first = handle.readline()
-        if SHELL_SHEBANG.match(first) and not any(fnmatch.fnmatch(path.name, g) for g in globs):
+        if SHELL_SHEBANG.match(first) and not any(fnmatch.fnmatchcase(path.name, g) for g in globs):
             missing.append(name)
     return missing
 
