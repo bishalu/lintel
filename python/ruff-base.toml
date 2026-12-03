@@ -1,0 +1,30 @@
+# lintel Python base. In a repo's ruff.toml:   extend = ".lint-config/python/ruff-base.toml"
+# Baseline for existing code:   ruff check --add-noqa   (RUF100 then fails on any noqa that is no longer needed,
+# so the baseline only shrinks.)  Type strictness lives in pyrightconfig.base.json; custom rules in lintel_check.py.
+line-length = 120
+
+[lint]
+select = [
+  "E4", "E7", "E9", "F", "B", "I", "UP",   # correctness, imports, modern syntax
+  "ANN401", "PGH003",                      # type escape hatches: Any, blanket `type: ignore`
+  "C901", "PLR0915",                       # size caps (placeholders, see below)
+  "ERA001",                                # commented-out code
+  "T20",                                   # one logger: no print()
+  "E722", "BLE001", "S110", "S112",        # no swallowed errors
+  "TID251",                                # banned APIs (below)
+  "RUF100",                                # unused noqa: keeps the baseline shrinking
+]
+
+[lint.mccabe]
+max-complexity = 25          # PLACEHOLDER: v0.2.0 sets it just above the worst function in the audit
+
+[lint.pylint]
+max-statements = 100         # PLACEHOLDER: v0.2.0 sets it from the audit
+
+[lint.flake8-tidy-imports.banned-api]
+"google.generativeai".msg = "Deprecated Gemini SDK. Use `from google import genai` (google-genai), and take the model ID from the models registry. See https://github.com/bishalu/lintel/blob/main/python/README.md#banned-apis"
+"asyncio.get_event_loop".msg = "Deprecated outside a running loop (3.12+). Use `asyncio.run(main())` at the entry point or `asyncio.get_running_loop()` inside async code. See https://github.com/bishalu/lintel/blob/main/python/README.md#banned-apis"
+
+[lint.per-file-ignores]
+"**/tests/**" = ["T20", "PLR0915", "ANN401"]
+"**/test_*.py" = ["T20", "PLR0915", "ANN401"]
