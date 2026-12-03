@@ -28,7 +28,7 @@
   ],
   "scripts": {
     "test": "node --test rules/*/rule.test.js tests/*.test.js && ast-grep test && python3 -I python/run_tests.py",
-    "check": "npm test && eslint . && uvx ruff@0.17.6 check --config python/ruff-base.toml python && ast-grep scan --error=unused-suppression --globs '!python/test_*.py' --globs '!tests/fixtures/**' . .githooks",
+    "check": "npm test && eslint . && python3 -I python/doc_check.py && uvx ruff@0.17.6 check --config python/ruff-base.toml python && ast-grep scan --error=unused-suppression --globs '!python/test_*.py' --globs '!tests/fixtures/**' . .githooks",
     "setup-hooks": "git config core.hooksPath .githooks"
   },
   "peerDependencies": {
