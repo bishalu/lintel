@@ -1,0 +1,14 @@
+id: validate-external-data
+valid:
+  - 'cfg = Config.model_validate(json.loads(path.read_text()))'
+  - 'data = Body.model_validate(resp.json())'
+  - 'data = Body.model_validate(await resp.json())'
+  - 'rows = ROWS.validate_python(json.load(f))'
+  - 's = json.dumps(obj)'
+  - 'copy = json.loads(json.dumps(state))'
+invalid:
+  - 'cfg = json.loads(path.read_text())'
+  - 'data = resp.json()'
+  - 'rows = json.load(f)'
+  - 'data = await resp.json()'
+  - 'cfg = Config.model_validate(fix(json.loads(text)))'

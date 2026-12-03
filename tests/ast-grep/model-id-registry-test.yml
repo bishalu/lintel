@@ -1,0 +1,8 @@
+id: model-id-registry
+valid:
+  - 'css = "claude-panel"'
+  - 'subprocess.run(["claude", "-p", prompt, "--model", MODELS["planner"].id])'
+invalid:
+  - 'resp = client.messages.create(model="claude-haiku-5-5", messages=m)'
+  - 'G = "gemini-3.8-flash"'
+  - 'B = "us.anthropic.claude-sonnet-5-5-v1:0"'

@@ -1,0 +1,12 @@
+id: no-sys-path-hacks
+valid:
+  - '# PYTHONPATH= is mentioned in a comment only'
+  - 'uv run python -m pkg.train'
+  - 'echo "set PYTHONPATH=src to run it the old way"'
+invalid:
+  - 'export PYTHONPATH="${SCRIPT_DIR}:${PROJECT_ROOT}:${PYTHONPATH:-}"'
+  - |
+    PYTHONPATH=/home/alice/projects/app \
+      python train.py
+  - 'PYTHONPATH=. python train.py'
+  - 'env PYTHONPATH=src python -m app.train'

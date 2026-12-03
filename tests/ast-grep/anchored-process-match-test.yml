@@ -1,0 +1,17 @@
+id: anchored-process-match
+valid:
+  - '# `pgrep -f <pattern>` explained in a comment'
+  - "pgrep -f '^python -m app.train' >/dev/null"
+  - 'pgrep -fc "$PATTERN"'
+  - 'pkill -F run/train.pid'
+  - 'pgrep python'
+  - "pgrep -f '^python -m app.train' -u alice"
+invalid:
+  - 'pgrep -f worker >/dev/null || bash scripts/worker.sh 8'
+  - |
+    if pgrep -f "bench.py" > /dev/null; then
+      echo running
+    fi
+  - 'pkill -9 -f train'
+  - "pgrep -af 'python'"
+  - 'pid=$(pgrep -f train)'

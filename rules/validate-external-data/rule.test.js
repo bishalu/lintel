@@ -12,7 +12,7 @@ ruleTester.run('validate-external-data', rule, {
     "const copy = JSON.parse(JSON.stringify(state));",
   ],
   invalid: [
-    // Real pattern: 228 bare .json() calls and 70 bare JSON.parse calls across the audited repos.
+    // Real pattern: a response body read with .json() and used directly.
     { code: "const data = await res.json(); setTracks(data.tracks);", errors: [{ messageId: 'unvalidated' }] },
     { code: "const cfg = JSON.parse(fs.readFileSync(p, 'utf8'));", errors: [{ messageId: 'unvalidated' }] },
     { code: "return (await fetch(url)).json();", errors: [{ messageId: 'unvalidated' }] },

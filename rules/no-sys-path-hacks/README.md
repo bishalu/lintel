@@ -1,12 +1,12 @@
-# no-sys-path-hacks (Python and shell `LNT002`)
+# no-sys-path-hacks (Ruff `TID251` on `sys.path`, ast-grep `no-sys-path-hacks` and `no-sys-path-hacks-python`)
 
-**Why.** `sys.path.insert(0, ...)` and `PYTHONPATH=...` make a script work from exactly one directory or launcher.
-Background training launches kept failing because `PYTHONPATH` wasn't inherited. One training repo had 309
-`sys.path` edits.
+**Why.** A diagnostics script began with `sys.path.insert(0, str(Path(__file__).parents[2]))` and its launcher
+exported `PYTHONPATH`. Both only work from one directory and one launcher, so a background run started another way
+failed at import.
 
-**Flags.** `sys.path.insert/append/extend`, `sys.path += ...`, `os.environ["PYTHONPATH"] = ...`, and `PYTHONPATH=`
-in `.sh` files (comment lines ignored).
+**Flags.** Any use of `sys.path` in Python (Ruff banned-api); `os.environ["PYTHONPATH"] = ...`; `PYTHONPATH=...`
+assignments and `env PYTHONPATH=...` in shell scripts. Comments are ignored.
 
-**Instead.** Make the project an installed package (`[project]` + `src/` layout in `pyproject.toml`), install it
-editable (`uv sync` / `uv pip install -e .`), and run entry points as modules: `uv run python -m pkg.train ...`.
-A script that needs a sibling module is a sign that module belongs in the package.
+**Instead.** Make the project an installed package (`[project]` and a `src/` layout in `pyproject.toml`), install it
+(`uv sync` or `uv pip install -e .`), and run entry points as modules: `uv run python -m pkg.train`. A script that
+needs a sibling module is a sign that module belongs in the package.

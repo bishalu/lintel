@@ -1,0 +1,16 @@
+id: no-sys-path-hacks
+language: bash
+severity: error
+message: >-
+  PYTHONPATH set by hand, so the code only runs from this launcher. Install the project as a package
+  (uv sync or uv pip install -e .) and run it with uv run python -m pkg.module.
+note: Delete the PYTHONPATH assignment and launch with uv run python -m pkg.module.
+url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/no-sys-path-hacks/README.md
+rule:
+  any:
+    - kind: variable_assignment
+      has:
+        field: name
+        regex: ^PYTHONPATH$
+    - kind: word
+      regex: ^PYTHONPATH=

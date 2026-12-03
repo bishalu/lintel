@@ -1,0 +1,92 @@
+id: anchored-process-match
+snapshots:
+  "if pgrep -f \"bench.py\" > /dev/null; then\n  echo running\nfi\n":
+    labels:
+    - source: pgrep -f "bench.py"
+      style: primary
+      start: 3
+      end: 22
+    - source: pgrep
+      style: secondary
+      start: 3
+      end: 8
+    - source: -f
+      style: secondary
+      start: 9
+      end: 11
+    - source: "\"bench.py\""
+      style: secondary
+      start: 12
+      end: 22
+  pgrep -af 'python':
+    labels:
+    - source: pgrep -af 'python'
+      style: primary
+      start: 0
+      end: 18
+    - source: pgrep
+      style: secondary
+      start: 0
+      end: 5
+    - source: -af
+      style: secondary
+      start: 6
+      end: 9
+    - source: "'python'"
+      style: secondary
+      start: 10
+      end: 18
+  pgrep -f worker >/dev/null || bash scripts/worker.sh 8:
+    labels:
+    - source: pgrep -f worker
+      style: primary
+      start: 0
+      end: 15
+    - source: pgrep
+      style: secondary
+      start: 0
+      end: 5
+    - source: -f
+      style: secondary
+      start: 6
+      end: 8
+    - source: worker
+      style: secondary
+      start: 9
+      end: 15
+  pid=$(pgrep -f train):
+    labels:
+    - source: pgrep -f train
+      style: primary
+      start: 6
+      end: 20
+    - source: pgrep
+      style: secondary
+      start: 6
+      end: 11
+    - source: -f
+      style: secondary
+      start: 12
+      end: 14
+    - source: train
+      style: secondary
+      start: 15
+      end: 20
+  pkill -9 -f train:
+    labels:
+    - source: pkill -9 -f train
+      style: primary
+      start: 0
+      end: 17
+    - source: pkill
+      style: secondary
+      start: 0
+      end: 5
+    - source: -f
+      style: secondary
+      start: 9
+      end: 11
+    - source: train
+      style: secondary
+      start: 12
+      end: 17
