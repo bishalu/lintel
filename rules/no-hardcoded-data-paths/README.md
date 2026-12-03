@@ -1,19 +1,20 @@
-# no-hardcoded-data-paths (ESLint `lintel/no-hardcoded-data-paths`, Python `LNT004`)
+# no-hardcoded-data-paths (ESLint `lintel/no-hardcoded-data-paths`, ast-grep `no-hardcoded-data-paths`)
 
-**Why.** `/home/<user>/projects/...` and `/mnt/d/...` literals tie code to one machine's disk layout
-(104 found). They also make moving data between drives (C: for hot training data, D:/E: for outputs and
-archives) a code change.
+**Why.** An evaluation script read `Path("/home/alice/projects/app/data/catalog.json")`. It ran on one machine
+only, and moving the data to another drive became a code change.
 
 **Flags.** String literals starting with `/home/<user>`, `/root/`, `/mnt/<x>`, `/Users/<user>`, `~/`, or a Windows
-drive. Docstrings are ignored. The rule does **not** decide which drive is right: hot training data on C: is fine.
+drive, including f-strings. Docstrings are ignored. Files named `settings.py` are exempt. The rule does not decide
+which drive is right.
 
 **Instead.** Declare roots once, as validated settings, and join onto them:
 
 ```python
 class Settings(BaseSettings):
-    data_root: Path              # e.g. C:-backed for a live training run, D: for archives
+    data_root: Path
     output_root: Path
-CATALOG = settings.data_root / "catalog_manifest_v1.json"
+CATALOG = settings.data_root / "catalog.json"
 ```
 
-Option: `settingsFiles` / `settings-files` exempts the settings module, where defaults may live.
+Settings that live in another file: give that file a file-level `ast-grep-ignore: no-hardcoded-data-paths` with a
+`reason=`. ESLint option: `settingsFiles`.

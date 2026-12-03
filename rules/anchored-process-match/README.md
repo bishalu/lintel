@@ -1,13 +1,12 @@
-# anchored-process-match (shell `LNT006`)
+# anchored-process-match (ast-grep `anchored-process-match`, shell)
 
-**Why.** `pgrep -f mem_watchdog` / `pkill -f train` match *any* command line containing the word: your editor,
-a `tail -f` of the log, the checking script itself. Liveness checks report false positives, and `pkill` kills
-the wrong process.
+**Why.** A launcher checked `pgrep -f worker` before starting its worker. The pattern also matched an editor open
+on `worker.sh` and a `tail -f` of its log, so the check reported the worker running when it was not, and
+`pkill -f train` in the same script killed unrelated processes.
 
-**Flags.** `pgrep`/`pkill` with `-f` (including clusters like `-af`, `-fc`) whose literal pattern doesn't start
-with `^`. Patterns held in variables (`"$PATTERN"`) and comment lines are not checked.
+**Flags.** `pgrep`/`pkill` with `-f` (including clusters like `-af`, `-fc`, and `--full`) whose first pattern
+argument is a literal that does not start with `^`. Patterns held in variables (`"$PATTERN"`) and comments are not
+checked.
 
-**Instead.** Anchor the full invocation, `pgrep -f '^python -m app.train'`, or better, write a PID file at
-launch and use `pkill -F run/train.pid` / `kill "$(cat run/train.pid)"`.
-
-This rule doesn't restrict backgrounding jobs (`nohup`, `&`): that's still an open question (see CANDIDATES.md).
+**Instead.** Anchor the full invocation, `pgrep -f '^python -m app.train'`, or better, write a PID file at launch
+and use `pkill -F run/train.pid` or `kill "$(cat run/train.pid)"`.

@@ -1,0 +1,7 @@
+id: no-sys-path-hacks-python
+valid:
+  - 'print(os.environ["PYTHONPATH"])'
+  - 'os.environ["MODE"] = "test"'
+invalid:
+  - "os.environ['PYTHONPATH'] = ROOT"
+  - 'environ["PYTHONPATH"] = ROOT'

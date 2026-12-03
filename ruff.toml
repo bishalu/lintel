@@ -1,0 +1,6 @@
+# lintel's own Python: the shared base, plus the guard reading its owner switch and pre-commit's refs from the
+# environment (it runs before any repo settings module exists).
+extend = "python/ruff-base.toml"
+
+[lint.per-file-ignores]
+"python/baseline_guard.py" = ["TID251"]

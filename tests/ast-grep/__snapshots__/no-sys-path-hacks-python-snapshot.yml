@@ -1,0 +1,14 @@
+id: no-sys-path-hacks-python
+snapshots:
+  "environ[\"PYTHONPATH\"] = ROOT":
+    labels:
+    - source: environ["PYTHONPATH"] = ROOT
+      style: primary
+      start: 0
+      end: 28
+  "os.environ['PYTHONPATH'] = ROOT":
+    labels:
+    - source: os.environ['PYTHONPATH'] = ROOT
+      style: primary
+      start: 0
+      end: 31

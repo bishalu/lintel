@@ -3,7 +3,7 @@ import rule from './rule.js';
 
 ruleTester.run('no-hardcoded-data-paths', rule, {
   valid: [
-    "const manifest = path.join(settings.DATA_ROOT, 'catalog_manifest_v1.json');",
+    "const manifest = path.join(settings.DATA_ROOT, 'catalog.json');",
     "const url = '/api/home/feed';",
     "const rel = './data/train.jsonl';",
     // `~/` is a common tsconfig path alias for src/, not a home directory.
@@ -16,7 +16,7 @@ ruleTester.run('no-hardcoded-data-paths', rule, {
   ],
   invalid: [
     // Real pattern: an evaluation script's data path (as TS).
-    { code: "const CATALOG = '/home/alice/projects/app/data/catalog_manifest_v1.json';",
+    { code: "const CATALOG = '/home/alice/projects/app/data/catalog.json';",
       errors: [{ messageId: 'path' }] },
     { code: "const ckpt = '/mnt/d/experiments/best.pt';", errors: [{ messageId: 'path' }] },
     { code: "const out = '~/outputs/run1';", errors: [{ messageId: 'path' }] },

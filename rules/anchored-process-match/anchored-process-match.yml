@@ -1,0 +1,36 @@
+id: anchored-process-match
+language: bash
+severity: error
+message: >-
+  pgrep/pkill -f with an unanchored pattern also matches editors, tails and this script. Anchor the full
+  command line (pgrep -f '^python -m app.train') or track the job with a PID file (pkill -F run/train.pid).
+note: Patterns held in variables are not checked.
+url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/anchored-process-match/README.md
+utils:
+  operand:
+    any:
+      - kind: word
+      - kind: string
+      - kind: raw_string
+      - kind: concatenation
+      - kind: simple_expansion
+      - kind: expansion
+    not:
+      regex: ^-
+rule:
+  kind: command
+  all:
+    - has:
+        field: name
+        regex: ^(pgrep|pkill)$
+    - has:
+        kind: word
+        regex: ^(-[^-]*f|--full$)
+    - has:
+        matches: operand
+        not:
+          any:
+            - follows:
+                stopBy: end
+                matches: operand
+            - regex: ^['"]?[\^$]

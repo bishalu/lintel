@@ -1,0 +1,10 @@
+id: no-hardcoded-data-paths
+valid:
+  - '"""Reads from /home/<user>/data by default."""'
+  - 'P = settings.data_root / "catalog.json"'
+  - 'R = "./data/x"'
+invalid:
+  - 'CATALOG = Path("/home/alice/projects/app/data/catalog.json")'
+  - 'CKPT = "/mnt/d/experiments/best.pt"'
+  - 'OUT = f"~/outputs/{run}"'
+  - 'WIN = "C:\\Users\\alice\\data"'

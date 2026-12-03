@@ -1,0 +1,34 @@
+id: validate-external-data
+language: python
+severity: error
+message: >-
+  External data used without validation, so a shape change fails far from its cause. Pass it straight into a
+  schema: Config.model_validate(json.loads(text)) or TypeAdapter(list[Row]).validate_python(resp.json()).
+note: Validators accepted as the direct caller are model_validate, model_validate_json, validate_python, validate_json, parse_obj, parse_raw and parse.
+url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/validate-external-data/README.md
+utils:
+  validator-argument:
+    nthChild: 1
+    inside:
+      kind: argument_list
+      inside:
+        kind: call
+        has:
+          field: function
+          kind: attribute
+          has:
+            field: attribute
+            regex: ^(model_validate|model_validate_json|validate_python|validate_json|parse_obj|parse_raw|parse)$
+rule:
+  kind: call
+  any:
+    - pattern: json.loads($$$)
+    - pattern: json.load($$$)
+    - pattern: $OBJ.json()
+  not:
+    any:
+      - pattern: json.loads(json.dumps($$$))
+      - matches: validator-argument
+      - inside:
+          kind: await
+          matches: validator-argument

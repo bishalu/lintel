@@ -1,8 +1,8 @@
 {
   "name": "lintel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Shared lint rules (ESLint flat configs, Ruff base, custom checks) that make agent mistakes impossible to merge.",
+  "description": "Shared lint rules (ESLint flat configs, Ruff base, ast-grep rules) that make agent mistakes impossible to merge.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -23,11 +23,12 @@
     "next",
     "astro",
     "python",
-    "rules"
+    "rules",
+    "sgconfig.yml"
   ],
   "scripts": {
-    "test": "node --test rules/*/rule.test.js tests/*.test.js && python3 -I python/run_tests.py",
-    "check": "npm test && eslint . && python3 -I python/lintel_check.py",
+    "test": "node --test rules/*/rule.test.js tests/*.test.js && ast-grep test && python3 -I python/run_tests.py",
+    "check": "npm test && eslint . && python3 -I python/doc_check.py && python3 -I python/shell_coverage.py && uvx ruff@0.17.6 check python && ast-grep scan --error=unused-suppression --globs '!python/test_*.py' --globs '!tests/fixtures/**' . .githooks",
     "setup-hooks": "git config core.hooksPath .githooks"
   },
   "peerDependencies": {
@@ -54,7 +55,8 @@
     "typescript-eslint": "^8.46.0",
     "eslint-plugin-react-hooks": "^7.0.0",
     "@next/eslint-plugin-next": "^16.0.0",
-    "eslint-plugin-astro": "^1.3.0"
+    "eslint-plugin-astro": "^1.3.0",
+    "@ast-grep/cli": "0.51.3"
   },
   "engines": {
     "node": ">=20.19"

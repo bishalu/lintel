@@ -1,0 +1,16 @@
+id: no-hardcoded-data-paths
+language: python
+severity: error
+message: >-
+  Machine-specific path: it only works on one disk layout. Join it onto a validated setting instead,
+  e.g. settings.data_root / "catalog.json".
+note: Declare the root once in settings.py (pydantic-settings); that file is exempt.
+url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/no-hardcoded-data-paths/README.md
+ignores:
+  - "**/settings.py"
+rule:
+  kind: string
+  regex: ^[a-zA-Z]*("""|'''|"|')(/home/[^/]+|/root/|/mnt/[a-z]|/Users/[^/]+|~/|[A-Za-z]:[\\/])
+  not:
+    inside:
+      kind: expression_statement

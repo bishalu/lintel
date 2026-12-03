@@ -35,7 +35,23 @@ test('size caps fire just above the cap', async () => {
 test('react config adds hooks rules and the timer-ordering ban', async () => {
   const { ids, messages } = await ruleIds('../react/index.js', 'src/Bad.tsx');
   assert.ok(ids.has('react-hooks/rules-of-hooks'));
-  assert.ok(messages.some((m) => m.ruleId === 'no-restricted-syntax' && /render order/.test(m.message)));
+  assert.ok(messages.some((m) => m.ruleId === 'lintel/no-timer-ordering' && /render order/.test(m.message)));
+});
+
+test("a repo's own no-restricted-syntax/imports does not drop lintel's bans", async () => {
+  const { default: react } = await import('../react/index.js');
+  const repoBans = {
+    name: 'repo/bans',
+    files: ['**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': ['error', { selector: 'WithStatement', message: 'no with' }],
+      'no-restricted-imports': ['error', { paths: [{ name: 'lodash', message: 'use the platform' }] }],
+      'no-restricted-globals': ['error', { name: 'event', message: 'use the handler argument' }],
+    },
+  };
+  const eslint = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...react, repoBans] });
+  const [result] = await eslint.lintFiles(['src/Bad.tsx']);
+  assert.ok(result.messages.some((m) => m.ruleId === 'lintel/no-timer-ordering'), JSON.stringify(result.messages));
 });
 
 test('next config loads and keeps react + base rules', async () => {

@@ -1,0 +1,26 @@
+id: no-hardcoded-data-paths
+snapshots:
+  CATALOG = Path("/home/alice/projects/app/data/catalog.json"):
+    labels:
+    - source: "\"/home/alice/projects/app/data/catalog.json\""
+      style: primary
+      start: 15
+      end: 59
+  CKPT = "/mnt/d/experiments/best.pt":
+    labels:
+    - source: "\"/mnt/d/experiments/best.pt\""
+      style: primary
+      start: 7
+      end: 35
+  "OUT = f\"~/outputs/{run}\"":
+    labels:
+    - source: f"~/outputs/{run}"
+      style: primary
+      start: 6
+      end: 24
+  "WIN = \"C:\\\\Users\\\\alice\\\\data\"":
+    labels:
+    - source: "\"C:\\\\Users\\\\alice\\\\data\""
+      style: primary
+      start: 6
+      end: 30

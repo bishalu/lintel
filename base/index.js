@@ -1,7 +1,7 @@
 import tseslint from 'typescript-eslint';
 import lintel from '../plugin.js';
 
-/** Size caps: lines per file, lines per function, cyclomatic complexity. Placeholder values; see python/README.md#size-caps. */
+/** Size caps: lines per file, lines per function, cyclomatic complexity. See python/README.md#size-caps. */
 export const caps = { maxLines: 1000, maxLinesPerFunction: 150, complexity: 25 };
 
 export const SOURCE = ['**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}'];
@@ -14,7 +14,7 @@ export const sourceRules = {
   'no-empty': ['error', { allowEmptyCatch: false }],
   // Workaround comments: fix the cause, or encode the constraint as a test or type.
   'no-warning-comments': ['error', { terms: ['todo', 'fixme', 'hack', 'xxx', "don't remove", 'do not remove'], location: 'anywhere' }],
-  // Size caps (placeholders, see `caps`)
+  // Size caps (see `caps`)
   'max-lines': ['error', { max: caps.maxLines, skipBlankLines: true, skipComments: true }],
   'max-lines-per-function': ['error', { max: caps.maxLinesPerFunction, skipBlankLines: true, skipComments: true }],
   complexity: ['error', caps.complexity],

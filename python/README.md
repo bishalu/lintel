@@ -1,45 +1,106 @@
 # lintel/python
 
+lintel is a git submodule at `.lint-config/`, pinned to a tag. Python and shell rules run on Ruff and ast-grep; the
+scripts here are stdlib-only and run with `python3 -I`.
+
 | File | Use from a repo |
 |---|---|
 | `ruff-base.toml` | `ruff.toml`: `extend = ".lint-config/python/ruff-base.toml"` |
 | `pyrightconfig.base.json` | `pyrightconfig.json`: `{ "extends": ".lint-config/python/pyrightconfig.base.json" }` (strict) |
-| `lintel_check.py` | `python3 .lint-config/python/lintel_check.py` (custom rules LNT001–LNT006, shrink-only baseline) |
-| `baseline_guard.py` | `python3 .lint-config/python/baseline_guard.py`: fails if any baseline grew vs `HEAD` (any stack) |
+| `../rules/*/*.yml` (ast-grep) | `sgconfig.yml` (below), then `ast-grep scan --error=unused-suppression` |
+| `baseline_guard.py` | `python3 -I .lint-config/python/baseline_guard.py` (commit) and `... --pre-push` (push): fails when a change grows a baseline, adds a suppression, or edits lint config without the owner |
+| `doc_check.py` | `python3 -I .lint-config/python/doc_check.py`: dead links and anchors, CLAUDE.md, AGENTS.md budget |
+| `shell_coverage.py` | `python3 -I .lint-config/python/shell_coverage.py`: every shell script is one ast-grep scans |
 
-lintel is added as a git submodule at `.lint-config/`, pinned to a tag.
+## ast-grep rules
+A repo keeps its own `sgconfig.yml`:
+
+```yaml
+ruleDirs:
+  - .lint-config/rules
+languageGlobs:
+  bash: [check]      # basenames of extensionless shell scripts, see #shell-scripts
+```
+
+Get ast-grep from the lockfile (`@ast-grep/cli` 0.51.3 as an npm devDependency) or, in a Python-only repo, with
+`uvx --from ast-grep-cli==0.51.3 ast-grep`. `--error=unused-suppression` fails any `ast-grep-ignore` that no longer
+suppresses anything, so the baseline only shrinks.
+
+`model-id-registry` is a warning until the repo has a models registry. Then the repo runs
+`ast-grep scan --error=model-id-registry`, and the registry file's first line is
+`# ast-grep-ignore: model-id-registry  reason=models registry; until=YYYY-MM-DD` followed by a blank line. Calling
+the `claude` CLI is never flagged; only model-ID literals are.
+
+## Shell scripts
+ast-grep picks a file's language by name, not by shebang. A script without a `.sh` suffix is scanned only when its
+file name is listed under `languageGlobs.bash`. `shell_coverage.py` fails on any tracked extensionless file with a
+shell shebang that the list misses: rename it to `<name>.sh`, or have the owner add the name (it is lint config).
 
 ## Baselines
-- Repos made from repo-template start with empty baselines, so there is nothing to adopt.
-- Adopting lintel in an existing repo is one commit, made by the repo owner with `LINTEL_ADOPT=1`:
-  `npx eslint . --suppress-all`, `ruff check --add-noqa`, `lintel_check.py --write-baseline`, then
-  `LINTEL_ADOPT=1 git commit`. `RUF100` then fails on any `noqa` that is no longer needed.
-- After fixes: `lintel_check.py --prune-baseline` and `npx eslint . --prune-suppressions` (neither raises counts).
-- `baseline_guard.py` makes "only shrinks" hold against `HEAD`: `eslint-suppressions.json` and `lintel-baseline.json`
-  counts may not rise, neither file may be deleted or created (except with `LINTEL_ADOPT=1`), and changed source
-  files may not gain suppression comments (`noqa`, `type: ignore`, `pyright: ignore`, `eslint-disable`, `@ts-*`).
-  Agents never set `LINTEL_ADOPT`; a new violation is fixed, not baselined.
+- Repos made from repo-template start with no baselines, so there is nothing to adopt.
+- Adopting lintel in an existing repo is one commit by the repo owner: `npx eslint . --suppress-all`,
+  `ruff check --add-noqa=reason=baseline`, `# ast-grep-ignore: <id>  reason=baseline` on each existing ast-grep
+  finding, then `LINTEL_OWNER=1 git commit`. `RUF100`, ESLint's `reportUnusedDisableDirectives` and
+  `ast-grep scan --error=unused-suppression` then fail on any suppression that is no longer needed.
+- After fixes: `npx eslint . --prune-suppressions`; delete the comments the tools report as unused.
+- `baseline_guard.py` keeps `eslint-suppressions.json` shrinking: per file and rule counts may not rise, deleting it
+  fails (restore it with `git checkout HEAD -- <path>`), and creating one needs `LINTEL_OWNER=1`.
+  A new violation is fixed, not baselined.
 
-## Config loosening
-`baseline_guard.py` also fails when a commit loosens lint config, because that silences checks with no suppression
-comment to review. It compares against `HEAD`:
-- `[tool.lintel]` / `lintel.toml`: new `exclude`, `settings-files` or `registry-files` entries; a lower severity.
-- Ruff (`ruff.toml`, `[tool.ruff]`): new `ignore` / `exclude` / `per-file-ignores` entries, dropped `select`
-  entries, raised caps (`max-complexity`, `max-statements`, ...).
-- Pyright: leaving `strict`, or a `report*` level lowered. `tsconfig.json`: a strict flag turned off.
-- import-linter: a contract dropped or `ignore_imports` grown. knip: new `ignore*` entries.
-- `eslint.config.*`, `.dependency-cruiser.*`: an added line with `'off'`, `'warn'`, `ignores:` or `pathNot:`.
+## Suppressions
+Every new or edited suppression comment (`noqa` in any case, `ruff: ignore`, `type: ignore`, `pyright: ignore` or a
+`pyright: report...=` override, `eslint-disable*`,
+`@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `ast-grep-ignore`) in a source file, including extensionless shell
+scripts, needs the repo owner's approval (`LINTEL_OWNER=1`) and a reason and a last valid day:
+- Ruff: `# noqa: E501  reason=generated table; until=2027-01-01`
+- Pyright: `# pyright: ignore[reportReturnType]  reason=...; until=...` (prefer it to a blanket `type: ignore`)
+- ESLint: `// eslint-disable-next-line no-console -- CLI output; until=2027-01-01` (ESLint needs the `--`)
+- TypeScript: `// @ts-expect-error -- upstream type is wrong; until=2027-01-01`
+- ast-grep: `# ast-grep-ignore: anchored-process-match  reason=...; until=...`
 
-Tightening always passes. Instead of loosening, fix the code, or fix the rule in lintel if it is wrong. A deliberate
-loosening is the repo owner's call: `LINTEL_LOOSEN=1 git commit`. Agents never set it.
+Comments are compared per file by their text, so moving one within a file is fine; changing its rule, reason or date
+is a new comment. A comment without a reason and a date fails even with approval,
+except `reason=baseline` from the adoption commit. Once `until=` has passed the commit fails, wherever the comment is:
+fix the code and delete the suppression, or the owner extends the date. Instead of suppressing, fix the code; if the
+rule is wrong, fix it in lintel.
+
+## Lint config
+A change to `ruff.toml`, `.ruff.toml`, `eslint.config.*`, `pyrightconfig.json`, `.dependency-cruiser.*`,
+`.importlinter`, `knip.json`, `sgconfig.yml`, `vite.config.*`, `vitest.config.*`, `.pre-commit-config.yaml`,
+`.gitmodules`, the `.lint-config` pin (upgrading lintel), `scripts/check` (the gate) or anything under `.claude/`
+needs `LINTEL_OWNER=1`, tightening included. `tsconfig*.json` needs it when a strict flag is turned off or
+`include`, `exclude`, `files` or `extends` changes; `pyproject.toml` when `[tool.ruff]`, `[tool.pyright]`,
+`[tool.importlinter]`, `[tool.lintel]`, `[tool.vulture]` or `[tool.pytest]` changes; `package.json` when a `scripts`
+entry changes, since those are the gate's steps (dependency edits stay open). Instead, fix the code, or fix the rule
+in lintel.
+
+## Owner approval
+`LINTEL_OWNER=1` is the repo owner's switch, set by hand in their own terminal; agents never set it (repo-template's
+Claude Code hook refuses any command that names it). It allows a baseline creation (adoption), a new suppression in
+the required format, and a lint-config change, and the guard prints each thing it allowed. The pre-push stage
+re-checks each pushed commit that no remote has yet, against its parent (`baseline_guard.py --pre-push`), so a
+commit made with `--no-verify` is caught, and an owner-approved commit is pushed with `LINTEL_OWNER=1 git push`.
+Merge commits are skipped: what they bring in was checked on its own branch, so merging the owner's approved changes
+from main needs nothing. The pre-commit framework passes the hook one pushed ref, so push one branch at a time.
+
+## Doc check
+`doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly
+`@AGENTS.md` (Claude Code reads only CLAUDE.md), and an AGENTS.md over 100 lines (it is a map; rules live in checks).
 
 ## Dead code
 `uvx vulture src tests --min-confidence 80` (JS repos: `npx knip`).
 
 ## Banned APIs
+- `os.getenv`, `os.environ.get`, `os.environ.setdefault`: read settings through the one settings module
+  (pydantic-settings), which is exempt as `**/settings.py`. A repo whose settings live elsewhere adds its own
+  `per-file-ignores` line. See [no-silent-config-fallback](../rules/no-silent-config-fallback/README.md).
+- `sys.path`: run as an installed package (`uv run`, `python -m`). See
+  [no-sys-path-hacks](../rules/no-sys-path-hacks/README.md).
 - `google.generativeai`: deprecated Gemini SDK. Use `from google import genai` (google-genai).
 - `asyncio.get_event_loop`: deprecated outside a running loop. Use `asyncio.run(...)` / `asyncio.get_running_loop()`.
 
 ## Size caps
-`C901` max-complexity 25 and `PLR0915` max-statements 100 are **placeholders** in v0.1.x. v0.2.0 sets them just
-above the worst function measured in the audit.
+Caps sit near the p99 of ordinary code across six audited repos; existing outliers are baselined rather than setting
+the cap just above them. JS/TS: 1000 lines per file, 150 lines per function, complexity 25 (`base/index.js`).
+Python: `C901` max-complexity 25, `PLR0915` max-statements 80 (Ruff does not count the final `return`). Changing a cap
+is a version bump.
