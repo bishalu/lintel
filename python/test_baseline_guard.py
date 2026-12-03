@@ -154,7 +154,7 @@ class BaselineGuard(unittest.TestCase):
         paths = ["ruff.toml", ".ruff.toml", "svc/ruff.toml", "eslint.config.js", "eslint.config.mjs",
                  "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "pyrightconfig.json",
                  ".dependency-cruiser.js", ".dependency-cruiser.cjs", ".importlinter", "knip.json", "sgconfig.yml",
-                 ".pre-commit-config.yaml", ".claude/settings.json", ".claude/hooks/guard.sh"]
+                 ".pre-commit-config.yaml", ".claude/settings.json", ".claude/hooks/guard.sh", "scripts/check"]
         for path in paths:
             self.write(path, "a = 1\n")
         self.commit("config")

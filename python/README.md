@@ -65,9 +65,9 @@ rule is wrong, fix it in lintel.
 ## Lint config
 A change to `ruff.toml`, `.ruff.toml`, `eslint.config.*`, `pyrightconfig.json`, `.dependency-cruiser.*`,
 `.importlinter`, `knip.json`, `sgconfig.yml`, `.pre-commit-config.yaml`, `.gitmodules`, the `.lint-config` pin
-(upgrading lintel) or anything under `.claude/` needs `LINTEL_OWNER=1`, tightening included. `tsconfig*.json` needs it
-only when a strict flag is turned off; `pyproject.toml` only when `[tool.ruff]`, `[tool.pyright]`,
-`[tool.importlinter]` or `[tool.lintel]` changes. Instead, fix the code, or fix the rule in lintel.
+(upgrading lintel), `scripts/check` (the gate) or anything under `.claude/` needs `LINTEL_OWNER=1`, tightening
+included. `tsconfig*.json` needs it only when a strict flag is turned off; `pyproject.toml` only when `[tool.ruff]`,
+`[tool.pyright]`, `[tool.importlinter]` or `[tool.lintel]` changes. Instead, fix the code, or fix the rule in lintel.
 
 ## Owner approval
 `LINTEL_OWNER=1` is the repo owner's switch, set by hand in their own terminal; agents never set it (repo-template's

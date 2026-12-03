@@ -10,8 +10,8 @@ Compares a base ref (default HEAD) with the working tree, or with --head REF:
     `reason=baseline` with no date is accepted from the owner, for the comments an adoption adds.
   - Any tracked suppression whose `until=` date has passed fails, changed or not.
   - Lint config: any change to ruff.toml, eslint.config.*, pyrightconfig.json, .dependency-cruiser.*, .importlinter,
-    knip.json, sgconfig.yml, .pre-commit-config.yaml, .gitmodules, the .lint-config pin or .claude/** needs the owner;
-    tsconfig*.json only when a strict flag is turned off; pyproject.toml only when
+    knip.json, sgconfig.yml, .pre-commit-config.yaml, .gitmodules, the .lint-config pin, scripts/check (the gate)
+    or .claude/** needs the owner; tsconfig*.json only when a strict flag is turned off; pyproject.toml only when
     [tool.ruff|pyright|importlinter|lintel] changes.
 The repo owner approves with LINTEL_OWNER=1, and the guard prints everything that approval let through.
 
@@ -51,7 +51,7 @@ EXCEPTION = re.compile(r"(?:reason=|--)\s*[^;\s][^;]*;\s*until=\d{4}-\d{2}-\d{2}
 UNTIL = re.compile(r"\buntil=(\d{4}-\d{2}-\d{2})\b")
 LINT_CONFIG = re.compile(r"(?:^|/)(?:\.?ruff\.toml|eslint\.config\.[cm]?[jt]s|pyrightconfig\.json|\.dependency-cruiser"
                          r"\.c?js|\.importlinter|knip\.json|sgconfig\.yml|\.pre-commit-config\.yaml|\.gitmodules)$"
-                         r"|(?:^|/)\.claude/|^\.lint-config$")
+                         r"|(?:^|/)\.claude/|^\.lint-config$|^scripts/check$")
 STRICT_TS = ("strict", "noImplicitAny", "strictNullChecks", "noUncheckedIndexedAccess", "exactOptionalPropertyTypes",
              "noImplicitReturns", "noFallthroughCasesInSwitch", "noUnusedLocals", "noUnusedParameters")
 PYPROJECT_TABLES = ("ruff", "pyright", "importlinter", "lintel")
