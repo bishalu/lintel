@@ -7,7 +7,7 @@ line-length = 120
 select = [
   "E4", "E7", "E9", "F", "B", "I", "UP",   # correctness, imports, modern syntax
   "ANN401", "PGH003",                      # type escape hatches: Any, blanket `type: ignore`
-  "C901", "PLR0915",                       # size caps (placeholders, see below)
+  "C901", "PLR0915",                       # size caps (python/README.md#size-caps)
   "ERA001",                                # commented-out code
   "T20",                                   # one logger: no print()
   "E722", "BLE001", "S110", "S112",        # no swallowed errors
@@ -16,10 +16,10 @@ select = [
 ]
 
 [lint.mccabe]
-max-complexity = 25          # PLACEHOLDER: v0.2.0 sets it just above the worst function in the audit
+max-complexity = 25
 
 [lint.pylint]
-max-statements = 100         # PLACEHOLDER: v0.2.0 sets it from the audit
+max-statements = 80
 
 [lint.flake8-tidy-imports.banned-api]
 "google.generativeai".msg = "Deprecated Gemini SDK. Use `from google import genai` (google-genai), and take the model ID from the models registry. See https://github.com/bishalu/lintel/blob/main/python/README.md#banned-apis"

@@ -121,3 +121,20 @@ class BannedApis(unittest.TestCase):
             self.assertTrue(any(d["filename"].endswith(name) and d["code"] == "invalid-syntax" for d in diagnostics),
                             diagnostics)
         self.assertEqual([d["location"]["row"] for d in diagnostics if d["filename"].endswith("bom.py")], [2])
+
+
+class SizeCaps(unittest.TestCase):
+    def test_statement_cap_is_80(self):
+        cmd = ruff_command()
+        if cmd is None:
+            self.skipTest("ruff/uvx not installed")
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "ruff.toml").write_text(f'extend = "{ROOT / "python" / "ruff-base.toml"}"\n')
+        for n, expect_flag in ((80, False), (81, True)):
+            body = "".join(f"    v{i} = {i}\n" for i in range(n))
+            (tmp / "mod.py").write_text(f"def big() -> int:\n{body}    return 0\n")
+            out = subprocess.run([*cmd, "check", "--no-cache", "--select", "PLR0915", "--output-format", "json", "."],
+                                 cwd=tmp, capture_output=True, text=True)
+            flagged = any(d["code"] == "PLR0915" for d in json.loads(out.stdout))
+            self.assertEqual(flagged, expect_flag, f"{n} statements: {out.stdout}")
