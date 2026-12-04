@@ -5,7 +5,7 @@ message: >-
   Model ID hardcoded at a call site. Add it to the models registry (API and Claude CLI backends are both entries
   there) and look it up by role, e.g. MODELS["judge"].
 note: The registry module carries a file-level ast-grep-ignore for this rule; every other file imports from it.
-url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/model-id-registry/README.md
+url: https://github.com/bishalu/lintel/blob/v0.2.1/rules/model-id-registry/README.md
 rule:
   kind: string_content
   regex: ^(?:(?:us|eu|apac|global)\.)?(?:anthropic\.)?claude-[a-z0-9.-]*\d|^gemini-\d|^gpt-\d|^o\d-(?:mini|pro)
