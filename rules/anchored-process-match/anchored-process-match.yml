@@ -5,7 +5,7 @@ message: >-
   pgrep/pkill -f with an unanchored pattern also matches editors, tails and this script. Anchor the full
   command line (pgrep -f '^python -m app.train') or track the job with a PID file (pkill -F run/train.pid).
 note: Patterns held in variables are not checked.
-url: https://github.com/bishalu/lintel/blob/v0.2.0/rules/anchored-process-match/README.md
+url: https://github.com/bishalu/lintel/blob/v0.2.1/rules/anchored-process-match/README.md
 utils:
   operand:
     any:

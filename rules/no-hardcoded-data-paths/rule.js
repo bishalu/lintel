@@ -13,7 +13,7 @@ export default {
     messages: {
       path:
         'Machine-specific path "{{path}}" only works on one disk layout. ' +
-        'Join it onto a schema-validated setting such as `settings.DATA_ROOT` (which may point at C:, D: or E:). ' +
+        'Join it onto a schema-validated setting such as `settings.DATA_ROOT` (set per machine, so the data can live on any disk). ' +
         `See ${docsUrl(NAME)}`,
     },
   },
