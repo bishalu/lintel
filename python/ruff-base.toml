@@ -24,10 +24,10 @@ max-statements = 80
 [lint.flake8-tidy-imports.banned-api]
 "google.generativeai".msg = "Deprecated Gemini SDK. Use `from google import genai` (google-genai), and take the model ID from the models registry. See https://github.com/bishalu/lintel/blob/main/python/README.md#banned-apis"
 "asyncio.get_event_loop".msg = "Deprecated outside a running loop (3.12+). Use `asyncio.run(main())` at the entry point or `asyncio.get_running_loop()` inside async code. See https://github.com/bishalu/lintel/blob/main/python/README.md#banned-apis"
-"os.getenv".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.1/rules/no-silent-config-fallback/README.md"
-"os.environ.get".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.1/rules/no-silent-config-fallback/README.md"
-"os.environ.setdefault".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.1/rules/no-silent-config-fallback/README.md"
-"sys.path".msg = "Run the code as an installed package instead of patching the import path: `uv sync` (or `uv pip install -e .`), then `uv run python -m pkg.module`. See https://github.com/bishalu/lintel/blob/v0.2.1/rules/no-sys-path-hacks/README.md"
+"os.getenv".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-silent-config-fallback/README.md"
+"os.environ.get".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-silent-config-fallback/README.md"
+"os.environ.setdefault".msg = "Read config from the one settings module (pydantic-settings `Settings` in settings.py), where a missing value fails at startup and any default is declared once. See https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-silent-config-fallback/README.md"
+"sys.path".msg = "Run the code as an installed package instead of patching the import path: `uv sync` (or `uv pip install -e .`), then `uv run python -m pkg.module`. See https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-sys-path-hacks/README.md"
 
 [lint.per-file-ignores]
 "**/settings.py" = ["TID251"]   # the one settings module reads the environment

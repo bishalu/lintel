@@ -1,6 +1,6 @@
 {
   "name": "lintel",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Shared lint rules (ESLint flat configs, Ruff base, ast-grep rules) that make agent mistakes impossible to merge.",
   "type": "module",

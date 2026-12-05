@@ -5,7 +5,7 @@ message: >-
   PYTHONPATH set from Python, so imports depend on this launcher. Install the project as a package
   (uv sync or uv pip install -e .) and run it with uv run python -m pkg.module.
 note: Delete the PYTHONPATH assignment; an installed package needs none.
-url: https://github.com/bishalu/lintel/blob/v0.2.1/rules/no-sys-path-hacks/README.md
+url: https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-sys-path-hacks/README.md
 rule:
   any:
     - pattern: os.environ[$KEY] = $VALUE
