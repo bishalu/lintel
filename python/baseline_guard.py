@@ -16,9 +16,13 @@ Compares a base ref (default HEAD) with the working tree, or with --head REF:
     package.json when a `scripts` entry (the gate's steps) changes.
 The repo owner approves with LINTEL_OWNER=1, and the guard prints everything that approval let through.
 
+A merge is judged only on its own edits and conflict resolutions (class Parents): a file equal to what git's own
+merge of the parents gives is not its change, and suppressions and baseline counts may reach what that merge keeps.
+With --base HEAD during a merge (MERGE_HEAD), each MERGE_HEAD commit is a parent too.
+
 Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF] | --pre-push]
-  --pre-push checks each pushed commit that no remote has yet, against its parent, up to PRE_COMMIT_TO_REF (set by
-  the pre-commit framework). Merge commits are skipped: what they bring in was checked on its own branch.
+  --pre-push checks each pushed commit that no remote has yet, against its parents, up to PRE_COMMIT_TO_REF (set by
+  the pre-commit framework).
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 HINTS = {
     "baselines": "Baselines only shrink: fix the code instead. Creating one is the owner's adoption step.",
@@ -60,6 +64,7 @@ TSCONFIG_FILES = ("include", "exclude", "files", "extends")
 PYPROJECT_TABLES = ("ruff", "pyright", "importlinter", "lintel", "vulture", "pytest")
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 Findings = list[tuple[str, str]]  # (README anchor, message)
+_K = TypeVar("_K")
 
 
 def git(*args: str) -> str:
@@ -165,39 +170,134 @@ def config_change(path: str, base: str, head: str | None) -> list[str]:
         return ["changed (could not parse it to compare)"]
 
 
-def changed_files(refs: list[str], head: str | None, problems: Findings, owner_items: Findings) -> None:
-    for line in git("diff", "--name-status", "--no-renames", *refs).splitlines():
-        status, path = line.split("\t", 1)
+def diff_args(base: str, head: str | None) -> list[str]:
+    return [base, head] if head else [base]
+
+
+def differences(base: str, head: str | None) -> dict[str, str]:
+    """Each path that differs between base and head (the working tree when None), with its status letter."""
+    return {path: status for status, path in (line.split("\t", 1) for line in
+            git("diff", "--name-status", "--no-renames", *diff_args(base, head)).splitlines())}
+
+
+def exists(ref: str | None, path: str) -> bool:
+    return Path(path).is_file() if ref is None else bool(git("rev-parse", "--verify", "--quiet", f"{ref}:{path}"))
+
+
+def allowed(base: Counter[_K], parents: list[Counter[_K]]) -> Counter[_K]:
+    """Per key, the count git's merge keeps: a parent's where it changed it from the merge base (the largest, when
+    several did), else the merge base's. With one parent, that parent's."""
+    return Counter({key: max((counts[key] for counts in parents if counts[key] != base[key]), default=base[key])
+                    for key in base.keys() | {key for counts in parents for key in counts}})
+
+
+class Parents:
+    """What a commit is judged against. A merge is judged only on its own edits and conflict resolutions.
+
+    A parent moved a path when its copy differs from the merge base's (the empty tree for unrelated histories): that
+    parent brought the change in. A path is not the merge's change when it equals the copy of every parent that moved
+    it, or, for two parents, git's own conflict-free merge of it. Any other path is judged, and a parent that did not
+    move it brought nothing: taking its copy back over a mover's change reverts that change.
+    """
+
+    def __init__(self, bases: list[str], head: str | None) -> None:
+        self.bases, self.head = bases, head
+        self.diffs = {base: differences(base, head) for base in bases}
+        self.merge_base = bases[0]
+        self.moved: list[dict[str, str]] = [{} for _ in bases]
+        self.clean: set[str] = set()
+        if len(bases) == 1:
+            return
+        self.merge_base = git("merge-base", "--octopus", *bases).strip() or EMPTY_TREE
+        self.moved = [differences(self.merge_base, base) for base in bases]
+        if len(bases) == 2 and self.merge_base != EMPTY_TREE:
+            run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", *bases],
+                                 capture_output=True, text=True, errors="replace")
+            tree, *conflicted = run.stdout.splitlines() or [""]
+            if run.returncode in (0, 1) and tree:  # 1: conflicts, listed after the merged tree
+                self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
+                self.clean -= differences(tree, head).keys()
+
+    def movers(self, path: str) -> list[str]:
+        """The parents that moved path; every parent when none did, as for a commit's single parent."""
+        return [base for base, moved in zip(self.bases, self.moved, strict=True) if path in moved] or self.bases
+
+    def own(self, path: str) -> bool:
+        """Whether this commit changed path itself."""
+        return path not in self.clean and any(path in self.diffs[base] for base in self.movers(path))
+
+    def changed(self) -> list[str]:
+        return [path for path in dict.fromkeys(path for diff in self.diffs.values() for path in diff) if self.own(path)]
+
+
+def lint_config_changes(parents: Parents, path: str, head: str | None) -> list[str]:
+    """What a lint-config edit changed that needs the owner. For a merge: what differs from every parent that moved
+    and has the file, plus what it put back to the merge base's version over such a parent's change."""
+    compared = [base for base in parents.movers(path) if exists(base, path)] or parents.movers(path)[:1]
+    each = [config_change(path, base, head) for base in compared]
+    if len(parents.bases) == 1:
+        return each[0]
+    kept = config_change(path, parents.merge_base, head)
+    return list(dict.fromkeys([change for change in each[0] if all(change in other for other in each[1:])]
+                              + [change for changes in each for change in changes if change not in kept]))
+
+
+def changed_files(parents: Parents, head: str | None, problems: Findings, owner_items: Findings) -> None:
+    """Baselines and lint config this commit changed."""
+    for path in parents.changed():
         if Path(path).name != "eslint-suppressions.json":
-            owner_items += [("lint-config", f"{path}: {change}") for change in config_change(path, refs[0], head)]
+            owner_items += [("lint-config", f"{path}: {change}") for change in lint_config_changes(parents, path, head)]
             continue
-        if status == "A":
+        had_it = [base for base in parents.bases if exists(base, path)]
+        if not had_it:
             owner_items.append(("baselines", f"{path}: created"))
             continue
-        new = None if status == "D" else eslint_counts(read(head, path))
+        new = eslint_counts(read(head, path)) if exists(head, path) else None
         if new is None:
-            problems.append(("baselines", f"{path}: {'deleted' if status == 'D' else 'malformed'}. "
-                                          f"Restore it: git checkout {refs[0]} -- ':/{path}'"))
-        else:
-            old = eslint_counts(read(refs[0], path)) or Counter()
-            problems += [("baselines", f"{path}: {f} [{r}] {old[(f, r)]} -> {n}")
-                         for (f, r), n in new.items() if n > old[(f, r)]]
+            problems.append(("baselines", f"{path}: {'malformed' if exists(head, path) else 'deleted'}. "
+                                          f"Restore it: git checkout {had_it[0]} -- ':/{path}'"))
+            continue
+        old = allowed(eslint_counts(read(parents.merge_base, path)) or Counter(),
+                      [eslint_counts(read(base, path)) or Counter() for base in parents.bases])
+        problems += [("baselines", f"{path}: {f} [{r}] {old[(f, r)]} -> {n}")
+                     for (f, r), n in new.items() if n > old[(f, r)]]
 
 
-def suppression_changes(refs: list[str], head: str | None, problems: Findings, owner_items: Findings, owner: bool) -> None:
+def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
+    """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
     path = None
-    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", *refs).splitlines():
+    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+                    *diff_args(base, head)).splitlines():
         if line.startswith(("diff --git", "--- ")):
             continue
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") and is_source(head, line[6:]) else None
         elif path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
             (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
-    for file, comments in sorted(added.items()):
-        gone = removed.get(file, Counter())
-        new = comments - gone
+    return {file: comments - removed.get(file, Counter()) for file, comments in added.items()}
+
+
+def suppressions_in(ref: str | None, path: str) -> Counter[str]:
+    return Counter(line[match.start():].strip() for line in read(ref, path).splitlines()
+                   if (match := SUPPRESSION.search(line)))
+
+
+def suppression_changes(parents: Parents, head: str | None, problems: Findings, owner_items: Findings,
+                        owner: bool) -> None:
+    """New suppression comments; for a merge, those beyond what git's merge of the parents' copies keeps."""
+    if len(parents.bases) == 1:
+        new_by_file = new_suppressions(parents.bases[0], head)
+    else:
+        new_by_file = {}
+        for file in dict.fromkeys(file for base in parents.bases for file in new_suppressions(base, head)):
+            if parents.own(file):
+                keeps = allowed(suppressions_in(parents.merge_base, file),
+                                [suppressions_in(base, file) for base in parents.bases])
+                if new := suppressions_in(head, file) - keeps:
+                    new_by_file[file] = new
+    for file, new in sorted(new_by_file.items()):
         for comment in new:
             if not (EXCEPTION.search(comment) and until(comment)) and not (owner and "reason=baseline" in comment):
                 problems.append(("suppressions", f"{file}: `{comment}` lacks `reason=...; until=YYYY-MM-DD`"))
@@ -213,12 +313,20 @@ def expired(head: str | None, problems: Findings) -> None:
             problems.append(("suppressions", f"{path}:{number}: expired on {date}: `{text.strip()}`"))
 
 
-def pushed_commits(head: str) -> list[tuple[str, str]]:
-    """(parent, commit) for each commit being pushed that no remote has yet; merges are skipped."""
+def merge_heads() -> list[str]:
+    """The other parents of the merge being committed (several for an octopus); [] when no merge is in progress."""
+    try:
+        return Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip()).read_text().split()
+    except OSError:
+        return []
+
+
+def pushed_commits(head: str) -> list[tuple[list[str], str]]:
+    """(parents, commit) for each commit being pushed that no remote has yet; a root commit's parent is the empty tree."""
     remote_tip = os.environ.get("PRE_COMMIT_FROM_REF", "").strip("0")
     known = [os.environ["PRE_COMMIT_FROM_REF"]] if remote_tip else []
-    commits = git("rev-list", "--reverse", "--no-merges", head, "--not", *known, "--remotes").split()
-    return [(git("rev-parse", "--verify", "--quiet", f"{c}^").strip() or EMPTY_TREE, c) for c in commits]
+    lines = git("rev-list", "--reverse", "--parents", head, "--not", *known, "--remotes").splitlines()
+    return [(line.split()[1:] or [EMPTY_TREE], line.split()[0]) for line in lines]
 
 
 def main() -> int:
@@ -235,14 +343,19 @@ def main() -> int:
                 return 0  # no commits yet: nothing to compare against
             sys.stdout.write(f"baseline-guard: unknown ref {ref}\n")
             return 2
-    comparisons = pushed_commits(head) if args.pre_push else [(args.base, head)]
+    parents = [args.base, *(merge_heads() if args.base == "HEAD" else [])]
+    for ref in parents[1:]:
+        if not git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
+            sys.stdout.write(f"baseline-guard: MERGE_HEAD names an unknown commit {ref}\n")
+            return 2
+    comparisons = pushed_commits(head) if args.pre_push else [(parents, head)]
     owner = os.environ.get("LINTEL_OWNER") == "1"
     problems: Findings = []
     owner_items: Findings = []
-    for base, commit in comparisons:
-        refs = [base, commit] if commit else [base]
-        changed_files(refs, commit, problems, owner_items)
-        suppression_changes(refs, commit, problems, owner_items, owner)
+    for bases, commit in comparisons:
+        judged = Parents(bases, commit)
+        changed_files(judged, commit, problems, owner_items)
+        suppression_changes(judged, commit, problems, owner_items, owner)
     expired(head, problems)
     for anchor, item in owner_items:
         if owner:

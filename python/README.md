@@ -80,8 +80,15 @@ Claude Code hook refuses any command that names it). It allows a baseline creati
 the required format, and a lint-config change, and the guard prints each thing it allowed. The pre-push stage
 re-checks each pushed commit that no remote has yet, against its parent (`baseline_guard.py --pre-push`), so a
 commit made with `--no-verify` is caught, and an owner-approved commit is pushed with `LINTEL_OWNER=1 git push`.
-Merge commits are skipped: what they bring in was checked on its own branch, so merging the owner's approved changes
-from main needs nothing. The pre-commit framework passes the hook one pushed ref, so push one branch at a time.
+A merge is judged only on its own edits and conflict resolutions, while it is committed (`MERGE_HEAD`) and when
+pushed. A parent brought in a change to a file when its copy differs from the merge base's. A file is not the
+merge's change when it equals the copy of every parent that brought in a change to it, or git's own clean merge of
+the two parents. Suppression comments and baseline counts may reach what git's merge keeps: per comment or entry,
+the count of a parent that changed it, else the merge base's. So merging the owner's approved changes from main
+needs nothing, and a suppression, baseline growth or lint-config edit made in the merge itself still does. So does
+taking back a stale parent's copy over the owner's change, or deleting the gate in a merge of unrelated history. A
+parent that no remote has yet is checked as a pushed commit of its own. The pre-commit framework passes the hook one
+pushed ref, so push one branch at a time.
 
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly
