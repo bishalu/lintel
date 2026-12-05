@@ -175,16 +175,18 @@ def diff_args(base: str, head: str | None) -> list[str]:
 
 def changed_files(bases: list[str], head: str | None, problems: Findings, owner_items: Findings) -> None:
     """Baselines and lint config changed from every one of bases (one for a commit, each parent for a merge)."""
-    per_base = [dict(reversed(line.split("\t", 1)) for line in
-                     git("diff", "--name-status", "--no-renames", *diff_args(base, head)).splitlines())
+    per_base = [{path: status for status, path in (line.split("\t", 1) for line in
+                 git("diff", "--name-status", "--no-renames", *diff_args(base, head)).splitlines())}
                 for base in bases]
     for path, status in per_base[0].items():
         if not all(path in changed for changed in per_base[1:]):
             continue  # the same as a parent's version, so not this merge's change
         if Path(path).name != "eslint-suppressions.json":
-            changes = [config_change(path, base, head) for base in bases]
-            owner_items += [("lint-config", f"{path}: {change}") for change in changes[0]
-                            if all(change in other for other in changes[1:])]
+            changes = config_change(path, bases[0], head)
+            for base in bases[1:] if changes else []:
+                other = config_change(path, base, head)
+                changes = [change for change in changes if change in other]
+            owner_items += [("lint-config", f"{path}: {change}") for change in changes]
             continue
         had_it = [base for base, changed in zip(bases, per_base, strict=True) if changed[path] != "A"]
         if not had_it:
@@ -221,8 +223,10 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
 def suppression_changes(bases: list[str], head: str | None, problems: Findings, owner_items: Findings, owner: bool) -> None:
     new_by_file = new_suppressions(bases[0], head)
     for base in bases[1:]:
+        if not new_by_file:
+            break
         other = new_suppressions(base, head)
-        new_by_file = {file: new & other.get(file, Counter()) for file, new in new_by_file.items()}
+        new_by_file = {file: new & other.get(file, Counter()) for file, new in new_by_file.items() if file in other}
     for file, new in sorted(new_by_file.items()):
         for comment in new:
             if not (EXCEPTION.search(comment) and until(comment)) and not (owner and "reason=baseline" in comment):
@@ -242,7 +246,7 @@ def expired(head: str | None, problems: Findings) -> None:
 def merge_heads() -> list[str]:
     """The other parents of the merge being committed (several for an octopus); [] when no merge is in progress."""
     try:
-        return Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip() or "MERGE_HEAD").read_text().split()
+        return Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip()).read_text().split()
     except OSError:
         return []
 

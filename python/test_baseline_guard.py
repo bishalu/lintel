@@ -352,25 +352,22 @@ class BaselineGuard(unittest.TestCase):
     def test_a_merge_is_judged_on_what_differs_from_every_parent(self):
         self.branch_then_advance_main()
         git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "main")
-        edits = [("feature.py", "y = 1\nimport sys  # noqa: F401\n", "lacks"),
-                 ("ruff.toml", "line-length = 80\n", "ruff.toml: changed: needs the owner"),
-                 ("package.json", None, "scripts.x changed"),
-                 ("eslint-suppressions.json", None, "c.ts [no-empty] 3 -> 4")]
-        for path, content, text in edits:
+        edits = [("feature.py", "y = 1\n", "y = 1\nimport sys  # noqa: F401\n", "lacks"),
+                 ("ruff.toml", "line-length = 120\n", "line-length = 80\n", "ruff.toml: changed: needs the owner"),
+                 ("package.json", '"x": "x"', '"x": "y"', "scripts.x changed"),
+                 ("eslint-suppressions.json", '"count": 3', '"count": 4', "c.ts [no-empty] 3 -> 4")]
+        for path, old, new, text in edits:
             with self.subTest(path=path):
                 before = (self.dir / path).read_text()
-                if path == "package.json":
-                    content = before.replace('"x": "x"', '"x": "y"')
-                elif path == "eslint-suppressions.json":
-                    content = before.replace('"count": 3', '"count": 4')
-                self.write(path, content)
+                self.assertIn(old, before)
+                self.write(path, before.replace(old, new))
                 self.assertFails(self.guard(), text)
                 self.assertFails(self.guard("--base", "HEAD", "--head", self.snapshot()), text)
                 self.write(path, before)
         self.assertPasses(self.guard())
 
     def test_a_conflict_resolution_is_judged_line_by_line(self):
-        feature = self.branch_then_advance_main()
+        self.branch_then_advance_main()
         self.write("app.py", "x = 2\n")
         feature = self.commit("feature edits app.py")
         git(self.dir, "update-ref", "refs/remotes/origin/feature", feature)
