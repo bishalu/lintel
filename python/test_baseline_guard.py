@@ -302,6 +302,113 @@ class BaselineGuard(unittest.TestCase):
                          "feature.py")
         self.assertNotEqual(pushed, head)
 
+    # merges: a path or suppression equal to any parent's is not the merge's own change
+
+    def write_json(self, name, content):
+        self.write(name, json.dumps(content, indent=1) + "\n")
+
+    def branch_then_advance_main(self):
+        """feature branches off main, then main gains owner-approved gate changes and pre-adoption suppressions."""
+        self.write("ruff.toml", "line-length = 100\n")
+        self.write_json("package.json", {"name": "a", "scripts": {"lint": "eslint .", "x": "x", "test": "vitest"}})
+        self.write_json("eslint-suppressions.json", {"a.ts": {"no-console": {"count": 2}}, "b.ts": {"no-empty": {"count": 1}}})
+        self.commit("gate files")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("feature.py", "y = 1\n")
+        self.write_json("package.json", {"name": "a", "scripts": {"lint": "eslint .", "x": "x", "test": "vitest run"}})
+        self.write_json("eslint-suppressions.json", {"a.ts": {"no-console": {"count": 1}}, "b.ts": {"no-empty": {"count": 1}}})
+        feature = self.commit("feature work, its gate edits approved on the branch")
+        git(self.dir, "update-ref", "refs/remotes/origin/feature", feature)
+        git(self.dir, "checkout", "-q", "main")
+        self.write("ruff.toml", "line-length = 120\n")
+        self.write(".claude/settings.json", "{}\n")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        self.write("web/a.ts", "// eslint-disable-next-line no-console\nconsole.log(1);\n")
+        self.write_json("package.json", {"name": "a", "scripts": {"lint": "eslint . --max-warnings 0", "x": "x",
+                                                                 "test": "vitest"}})
+        self.write_json("eslint-suppressions.json", {"a.ts": {"no-console": {"count": 2}}, "b.ts": {"no-empty": {"count": 1}},
+                                                     "c.ts": {"no-empty": {"count": 3}}})
+        main = self.commit("owner-approved changes on main")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "checkout", "-q", "feature")
+        return feature
+
+    def snapshot(self):
+        return git(self.dir, "commit-tree", git(self.dir, "write-tree"), "-p", "HEAD", "-m", "index")
+
+    def test_a_merge_that_only_brings_in_main_needs_nothing_from_the_owner(self):
+        feature = self.branch_then_advance_main()
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "main")
+        for result in (self.guard(), self.guard("--base", "HEAD", "--head", self.snapshot())):
+            self.assertPasses(result)
+            self.assertNotIn("allowed", result.stdout)
+        head = self.commit("merge main")
+        result = self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head)
+        self.assertPasses(result)
+        self.assertNotIn("allowed", result.stdout)
+        self.write("ruff.toml", "line-length = 80\n")
+        self.assertFails(self.guard(), "ruff.toml", "LINTEL_OWNER=1")
+
+    def test_a_merge_is_judged_on_what_differs_from_every_parent(self):
+        self.branch_then_advance_main()
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "main")
+        edits = [("feature.py", "y = 1\nimport sys  # noqa: F401\n", "lacks"),
+                 ("ruff.toml", "line-length = 80\n", "ruff.toml: changed: needs the owner"),
+                 ("package.json", None, "scripts.x changed"),
+                 ("eslint-suppressions.json", None, "c.ts [no-empty] 3 -> 4")]
+        for path, content, text in edits:
+            with self.subTest(path=path):
+                before = (self.dir / path).read_text()
+                if path == "package.json":
+                    content = before.replace('"x": "x"', '"x": "y"')
+                elif path == "eslint-suppressions.json":
+                    content = before.replace('"count": 3', '"count": 4')
+                self.write(path, content)
+                self.assertFails(self.guard(), text)
+                self.assertFails(self.guard("--base", "HEAD", "--head", self.snapshot()), text)
+                self.write(path, before)
+        self.assertPasses(self.guard())
+
+    def test_a_conflict_resolution_is_judged_line_by_line(self):
+        feature = self.branch_then_advance_main()
+        self.write("app.py", "x = 2\n")
+        feature = self.commit("feature edits app.py")
+        git(self.dir, "update-ref", "refs/remotes/origin/feature", feature)
+        result = subprocess.run(["git", "merge", "-q", "--no-ff", "main"], cwd=self.dir, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, "expected a conflict in app.py")
+        self.write("app.py", "x = 2\nimport os  # noqa: F401\n")
+        self.assertPasses(self.guard())
+        self.write("app.py", "x = 2\nimport os  # noqa: F401\nimport sys  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+        self.write("app.py", "x = 2\nimport os  # noqa: F401\nimport sys  # noqa: E402\n")
+        result = self.guard()
+        self.assertFails(result, "app.py: `# noqa: E402` lacks")
+        self.assertNotIn("F401", result.stdout)
+        head = self.commit("merge main, sneaking a suppression into the resolution")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head), "E402")
+
+    def test_an_octopus_merge_accepts_each_paths_version_from_any_parent(self):
+        self.write("ruff.toml", "line-length = 100\n")
+        self.commit("gate file")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("feature.py", "y = 1\n")
+        feature = self.commit("feature work")
+        for branch, path, content in (("one", "ruff.toml", "line-length = 120\n"),
+                                      ("two", "app.py", "x = 1\nimport os  # noqa: F401\n")):
+            git(self.dir, "checkout", "-q", "-b", branch, "main")
+            self.write(path, content)
+            git(self.dir, "update-ref", f"refs/remotes/origin/{branch}", self.commit(branch))
+        git(self.dir, "checkout", "-q", "feature")
+        git(self.dir, "merge", "-q", "--no-commit", "one", "two")
+        self.assertEqual(len((self.dir / ".git" / "MERGE_HEAD").read_text().split()), 2)
+        self.assertPasses(self.guard())
+        self.write("ruff.toml", "line-length = 80\n")
+        self.assertFails(self.guard(), "ruff.toml")
+        self.write("ruff.toml", "line-length = 120\n")
+        head = self.commit("octopus")
+        self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", head).split()), 4)
+        self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head))
+
 
 if __name__ == "__main__":
     unittest.main()
