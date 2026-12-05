@@ -302,7 +302,7 @@ class BaselineGuard(unittest.TestCase):
                          "feature.py")
         self.assertNotEqual(pushed, head)
 
-    # merges: a path or suppression equal to any parent's is not the merge's own change
+    # merges: only what git's own merge of the parents would not give is the merge's change
 
     def write_json(self, name, content):
         self.write(name, json.dumps(content, indent=1) + "\n")
@@ -405,6 +405,81 @@ class BaselineGuard(unittest.TestCase):
         head = self.commit("octopus")
         self.assertEqual(len(git(self.dir, "rev-list", "--parents", "-n1", head).split()), 4)
         self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head))
+
+    def test_a_merge_that_takes_back_a_stale_parents_copy_reverts_main_and_fails(self):
+        self.branch_then_advance_main()
+        git(self.dir, "checkout", "-q", "-b", "stale", "main~1")
+        self.write("stale.py", "z = 1\n")
+        stale = self.commit("a branch from before main's owner-approved changes")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("ruff.toml", "line-length = 88\n")
+        self.write("app.py", "x = 1\n")
+        self.write_json("eslint-suppressions.json", {"a.ts": {"no-console": {"count": 2}}, "b.ts": {"no-empty": {"count": 1}}})
+        main = self.commit("owner tightens ruff, drops the noqa and the c.ts entry")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "stale")
+        self.assertPasses(self.guard())
+        git(self.dir, "checkout", "main~1", "--", "ruff.toml", "app.py", "eslint-suppressions.json")
+        texts = ("ruff.toml: changed", "app.py: `# noqa: F401`", "c.ts [no-empty] 0 -> 3")
+        self.assertFails(self.guard(), *texts)
+        head = self.commit("merge stale, taking back its copies")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=main, PRE_COMMIT_TO_REF=head), *texts)
+        git(self.dir, "reset", "-q", "--hard", main)
+        (self.dir / ".git" / "MERGE_HEAD").write_text(git(self.dir, "rev-parse", "main~1") + "\n")
+        git(self.dir, "checkout", "main~1", "--", "ruff.toml")
+        self.assertFails(self.guard(), "ruff.toml: changed")
+        self.assertTrue(stale)
+
+    def test_a_merge_of_unrelated_history_cannot_delete_the_gate(self):
+        self.write("ruff.toml", "line-length = 100\n")
+        main = self.commit("gate file")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "checkout", "-q", "--orphan", "orphan")
+        git(self.dir, "rm", "-q", "-r", "--cached", ".")
+        for path in ("app.py", "ruff.toml", "eslint-suppressions.json"):
+            (self.dir / path).unlink()
+        self.write("only.py", "o = 1\n")
+        self.commit("unrelated root")
+        git(self.dir, "checkout", "-q", "main")
+        git(self.dir, "merge", "-q", "--no-commit", "--allow-unrelated-histories", "orphan")
+        self.assertPasses(self.guard())
+        git(self.dir, "rm", "-q", "ruff.toml", "eslint-suppressions.json")
+        self.assertFails(self.guard(), "ruff.toml: changed", "eslint-suppressions.json: deleted")
+
+    def test_a_merge_cannot_turn_off_a_strict_flag_that_one_parent_lacks(self):
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("feature.py", "y = 1\n")
+        self.commit("feature from before the tsconfig")
+        git(self.dir, "checkout", "-q", "main")
+        self.write_json("tsconfig.json", {"compilerOptions": {"strict": True}, "include": ["src"]})
+        main = self.commit("tsconfig")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "feature")
+        self.assertPasses(self.guard())
+        self.write_json("tsconfig.json", {"compilerOptions": {"strict": False}, "include": ["src"]})
+        self.assertFails(self.guard(), "tsconfig.json: compilerOptions.strict turned off")
+
+    def test_a_clean_merge_of_both_sides_edits_needs_nothing_but_dropping_one_side_does(self):
+        self.write("ruff.toml", "line-length = 100\n\n\n[lint]\nselect = ['E']\n")
+        self.commit("gate file")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("ruff.toml", "line-length = 120\n\n\n[lint]\nselect = ['E']\n")
+        self.commit("feature's approved ruff edit")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("ruff.toml", "line-length = 100\n\n\n[lint]\nselect = ['E', 'F']\n")
+        main = self.commit("main's approved ruff edit")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "feature")
+        self.assertIn("line-length = 120", (self.dir / "ruff.toml").read_text())
+        self.assertPasses(self.guard())
+        git(self.dir, "checkout", "feature", "--", "ruff.toml")
+        self.assertFails(self.guard(), "ruff.toml: changed")
+
+    def test_a_merge_head_that_is_not_a_commit_stops_the_guard(self):
+        (self.dir / ".git" / "MERGE_HEAD").write_text("f" * 40 + "\n")
+        result = self.guard()
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("MERGE_HEAD names an unknown commit", result.stdout)
 
 
 if __name__ == "__main__":
