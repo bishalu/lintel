@@ -89,6 +89,8 @@ needs nothing, and a suppression, baseline growth or lint-config edit made in th
 taking back a stale parent's copy over the owner's change, or deleting the gate in a merge of unrelated history. A
 parent that no remote has yet is checked as a pushed commit of its own. The pre-commit framework passes the hook one
 pushed ref, so push one branch at a time.
+The guard stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
+hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as guard bugs.
 
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly
