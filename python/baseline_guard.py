@@ -30,6 +30,7 @@ Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF]
 from __future__ import annotations
 
 import argparse
+import codecs
 import datetime
 import functools
 import json
@@ -78,7 +79,8 @@ class GuardError(Exception):
 def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
     in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
-    run = subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, errors="replace")
+    run = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
+                         text=True, errors="replace")
     if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
@@ -209,8 +211,13 @@ def diff_args(base: str, head: str | None) -> list[str]:
 
 def differences(base: str, head: str | None) -> dict[str, str]:
     """Each path that differs between base and head (the working tree when None), with its status letter."""
-    return {path: status for status, path in (line.split("\t", 1) for line in
-            git("diff", "--name-status", "--no-renames", *diff_args(base, head)).splitlines())}
+    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", *diff_args(base, head)).split("\0")[:-1]
+    return dict(zip(fields[1::2], fields[::2], strict=True))
+
+
+def unquote(path: str) -> str:
+    """A path as a diff header prints it: in double quotes with backslash escapes when it holds a special character."""
+    return codecs.escape_decode(path[1:-1].encode())[0].decode(errors="replace") if path.startswith('"') else path
 
 
 def exists(ref: str | None, path: str) -> bool:
@@ -308,13 +315,20 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
+    numstat = git("diff", "-z", "--numstat", "--no-renames", "--no-textconv", *diff_args(base, head)).split("\0")
+    for entry in filter(None, numstat):
+        lines_added, _, name = entry.split("\t", 2)
+        if lines_added == "-" and is_source(head, name):
+            raise GuardError(f"git shows {name} as binary (a `-diff` or `binary` attribute in .gitattributes?), so its "
+                             "suppressions cannot be counted: drop that attribute for source files")
     path = None
-    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-                    *diff_args(base, head)).splitlines():
+    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+                    "--dst-prefix=b/", *diff_args(base, head)).splitlines():
         if line.startswith(("diff --git", "--- ")):
             continue
         if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") and is_source(head, line[6:]) else None
+            name = unquote(line[4:])
+            path = name[2:] if name.startswith("b/") and is_source(head, name[2:]) else None
         elif path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
             (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
     return {file: comments - removed.get(file, Counter()) for file, comments in added.items()}
@@ -347,7 +361,7 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
-    for line in git("grep", "-I", "-n", "--null", "-E", "until=[0-9]{4}-", *([head] if head else []),
+    for line in git("grep", "-I", "-n", "--null", "--no-color", "-E", "until=[0-9]{4}-", *([head] if head else []),
                     ok=(0, 1)).splitlines():  # exit 1: no match
         path, number, text = line.split("\0", 2)
         path = path.removeprefix(f"{head}:")

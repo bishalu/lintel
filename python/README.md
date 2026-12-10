@@ -97,7 +97,8 @@ The guard judges only what git shows it, so any git failure stops it with exit 2
 being read as "no change". A quiet "no match" or "no such ref" counts as an answer only when git printed no error
 with it. Fix what git reports and rerun. For a push, the usual cause is a remote tip this clone does not have: run
 `git fetch`, then push again. A merge in a shallow clone with no merge base needs `git fetch --unshallow`, and
-judging a merge needs git 2.38 or later (`git merge-tree --write-tree`).
+judging a merge needs git 2.38 or later (`git merge-tree --write-tree`). A source file git shows as binary (a `-diff`
+or `binary` attribute in `.gitattributes`) also stops it, since its suppressions cannot be counted.
 
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly

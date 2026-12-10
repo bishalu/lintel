@@ -9,6 +9,10 @@
   `git fetch`. A quiet non-zero answer (merge-base, grep, rev-parse) counts only when git printed no error with it.
   A merge with no merge base in a shallow clone fails closed and says to run `git fetch --unshallow`, instead of
   being judged as unrelated history. Judging a merge needs git 2.38 or later, and the error says so.
+- The guard no longer misses a change git hides or decorates: a source file git shows as binary (a `-diff` or
+  `binary` attribute) fails closed instead of hiding its suppressions; paths git C-quotes (a tab, quote or backslash
+  in the name) are read correctly; and `color.ui`, `color.grep` or `color.diff` set to `always` no longer hides an
+  expired suppression or a changed file. Diffs ignore textconv drivers.
 - The guard reads files from a ref's tree listing, so a submodule (such as the `.lint-config` pin) is never read
   as a file.
 - Docs links in rules and Ruff messages point at v0.2.3.

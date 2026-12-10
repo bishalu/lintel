@@ -565,6 +565,41 @@ class BaselineGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("git fetch --unshallow", result.stdout)
 
+    def test_a_diff_attribute_cannot_hide_a_suppression(self):
+        self.write(".gitattributes", "*.py -diff\n")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        result = self.guard()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("app.py", result.stdout)
+        self.assertIn("binary", result.stdout)
+        self.commit("the attribute, then a later suppression")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\nimport sys  # noqa: F401\n")
+        self.assertEqual(self.guard().returncode, 2)
+
+    def test_paths_git_quotes_are_judged(self):
+        self.write("we\tird.py", "y = 1\n")
+        self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 1}}})
+        base = self.commit("odd names")
+        self.write("we\tird.py", "y = 1\nimport os  # noqa: F401\n")
+        self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 5}}})
+        self.write("svc\tb/ruff.toml", "x = 1\n")
+        result = self.guard()
+        self.assertFails(result, "we\tird.py: `# noqa: F401` lacks", 'we"b/eslint-suppressions.json: a.ts [no-empty] 1 -> 5',
+                         "svc\tb/ruff.toml: changed")
+        head = self.commit("odd names, worse")
+        self.assertFails(self.guard("--base", base, "--head", head), "we\tird.py", 'we"b/eslint-suppressions.json')
+        self.write("we\tird.py", f"y = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.assertFails(self.guard(LINTEL_OWNER="1"), "we\tird.py:2: expired")
+
+    def test_color_config_cannot_hide_an_expired_suppression(self):
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.commit("expired")
+        for key in ("color.ui", "color.grep", "color.diff"):
+            git(self.dir, "config", key, "always")
+        self.assertFails(self.guard(), "app.py:2: expired")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\nimport sys  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
     def test_a_push_whose_remote_tip_is_not_in_the_clone_fails_closed_and_says_to_fetch(self):
         self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
         head = self.commit("sneak")
