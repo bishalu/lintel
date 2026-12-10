@@ -33,6 +33,7 @@ import argparse
 import codecs
 import datetime
 import functools
+import io
 import json
 import os
 import re
@@ -86,9 +87,10 @@ def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProce
     in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
     raw = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
                          env={k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES}, check=False)
-    # decoded by hand: text mode would turn a lone carriage return into a line break and split a line of content
-    run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="replace"),
-                                      raw.stderr.decode(errors="replace"))
+    # decoded by hand: text mode would turn a lone carriage return into a line break and split a line of content.
+    # surrogateescape keeps bytes that are not UTF-8, so a path that holds them still names its file.
+    run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="surrogateescape"),
+                                      raw.stderr.decode(errors="surrogateescape"))
     if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
@@ -124,7 +126,7 @@ def read(ref: str | None, path: str) -> str:
     try:
         if Path(path).is_symlink():  # git stores a link's target, and never follows it
             return os.readlink(path)
-        return Path(path).read_bytes().decode(errors="replace")  # as git reads it: a carriage return is not a line break
+        return Path(path).read_bytes().decode(errors="surrogateescape")  # as git reads it: a carriage return is not a line break
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return ""
     except OSError as error:
@@ -246,7 +248,7 @@ def pathspecs(scripts: list[str]) -> tuple[list[str], list[str]]:
 
 def unquote(path: str) -> str:
     """A path as a diff header prints it: in double quotes with backslash escapes when it holds a special character."""
-    return codecs.escape_decode(path[1:-1].encode())[0].decode(errors="replace") if path.startswith('"') else path
+    return codecs.escape_decode(path[1:-1].encode(errors="surrogateescape"))[0].decode(errors="surrogateescape") if path.startswith('"') else path
 
 
 def exists(ref: str | None, path: str) -> bool:
@@ -344,8 +346,8 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
-    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv",
-            "--src-prefix=a/", "--dst-prefix=b/", *diff_args(base, head))
+    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff",
+            "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", *diff_args(base, head))
     # a deleted script is judged at base, so a rename keeps both of its ends in the same diff
     moved = differences(base, head)
     text, others = pathspecs(scripts(head, [path for path, status in moved.items() if status != "D"])
@@ -435,6 +437,8 @@ def unborn() -> bool:
 
 
 def main() -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a path git gave as bytes that are not UTF-8 is still printable
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return judge()
     except GuardError as error:
@@ -449,7 +453,10 @@ def judge() -> int:
     parser.add_argument("--pre-push", action="store_true", help="range from PRE_COMMIT_FROM_REF and PRE_COMMIT_TO_REF")
     args = parser.parse_args()
     os.chdir(git("rev-parse", "--show-toplevel").strip())
-    head = os.environ.get("PRE_COMMIT_TO_REF") or "HEAD" if args.pre_push else args.head
+    # pre-commit names the pushed ref as PRE_COMMIT_TO_REF, or only as PRE_COMMIT_LOCAL_BRANCH when it pushes a root
+    # commit ("all files"); HEAD only for a run by hand, which sets neither
+    pushed = os.environ.get("PRE_COMMIT_TO_REF") or os.environ.get("PRE_COMMIT_LOCAL_BRANCH") or "HEAD"
+    head = pushed if args.pre_push else args.head
     for ref in [args.base, head] if not args.pre_push else [head]:
         if ref and not is_commit(ref):
             if ref == "HEAD" and not args.pre_push and unborn():

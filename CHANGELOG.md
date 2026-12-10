@@ -12,15 +12,16 @@
 - The guard no longer misses a change git hides or decorates. Source files (scripts without a suffix too) are diffed
   and searched as text whatever `.gitattributes` says, so a `-diff` or `binary` attribute hides neither a new nor an
   expired suppression (other files, such as large binaries, are not read as text). Diffs ignore textconv drivers, and
-  submodule settings (`diff.ignoreSubmodules`, `ignore = all` in `.gitmodules`, `submodule.recurse`) neither hide a
-  lintel pin bump nor make the expiry search read lintel's own files. git output is decoded by hand, so a lone
-  carriage return cannot split a line, and a symlink is read as its target path, as git stores it. Renaming a script
-  keeps its suppressions judged as before. Paths git quotes or ends with a tab (a space, tab, quote or backslash in
-  the name) are read correctly. `color.*` set to `always` and pathspec environment variables no longer change what git
-  prints. The diff is read hunk by hunk, counting each side's lines (so context lines git adds are handled), and split
-  only on newlines, so a line of content cannot pose as a header or split into two. Conflicted merge paths are read
-  NUL-separated, so a quoted name is still judged. The empty tree comes from the repository's own hash, so SHA-256
-  repositories work.
+  submodule settings (`diff.ignoreSubmodules`, `diff.submodule`, `ignore = all` in `.gitmodules`, `submodule.recurse`)
+  neither hide a lintel pin bump nor make the expiry search read lintel's own files. git output is decoded by hand, so
+  a lone carriage return cannot split a line and a file name that is not UTF-8 still names its file, and a symlink is
+  read as its target path, as git stores it. Renaming a script keeps its suppressions judged as before. Paths git
+  quotes or ends with a tab (a space, tab, quote or backslash in the name) are read correctly. `color.*` set to
+  `always` and pathspec environment variables no longer change what git prints. The diff is read hunk by hunk,
+  counting each side's lines (so context lines git adds are handled), and split only on newlines, so a line of content
+  cannot pose as a header or split into two. Conflicted merge paths are read NUL-separated, so a quoted name is still
+  judged. The empty tree comes from the repository's own hash, so SHA-256 repositories work. A push pre-commit runs in
+  its all-files mode (a root commit; it sets only `PRE_COMMIT_LOCAL_BRANCH`) judges the pushed branch, not HEAD.
 - Docs links in rules and Ruff messages point at v0.2.3.
 
 ## 0.2.2

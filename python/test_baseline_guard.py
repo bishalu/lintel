@@ -761,5 +761,37 @@ class BaselineGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+    def test_a_push_pre_commit_runs_in_all_files_mode_judges_the_pushed_branch(self):
+        git(self.dir, "checkout", "-q", "--orphan", "other")
+        git(self.dir, "rm", "-rqf", ".")
+        self.write("app.py", "import os  # noqa: F401\n")
+        self.commit("a root commit with a suppression")
+        git(self.dir, "checkout", "-q", "main")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_LOCAL_BRANCH="refs/heads/other",
+                                    PRE_COMMIT_REMOTE_NAME="origin"), "app.py: `# noqa: F401` lacks")
+
+    def test_a_diff_setting_for_submodules_cannot_block_an_owner_bump(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        (rules / "fixture.py").write_text("import os  # noqa: F401\n")
+        git(rules, "add", "-A")
+        git(rules, "commit", "-q", "-m", "v2")
+        git(self.dir / ".lint-config", "pull", "-q")
+        head = self.commit("move the pin")
+        git(self.dir, "config", "diff.submodule", "diff")
+        self.assertPasses(self.guard("--base", base, "--head", head, LINTEL_OWNER="1"), "allowed: .lint-config")
+
+    def test_a_file_name_that_is_not_utf8_is_judged(self):
+        name = os.fsencode(self.dir) + b"/run\xe9"
+        with open(name, "wb") as script:
+            script.write(b"#!/bin/bash\necho hi  # noqa\n")
+        git(self.dir, "add", "-A")
+        result = self.guard()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("`# noqa` lacks", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
