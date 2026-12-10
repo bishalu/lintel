@@ -566,25 +566,63 @@ class BaselineGuard(unittest.TestCase):
         self.assertIn("git fetch --unshallow", result.stdout)
 
     def test_a_diff_attribute_cannot_hide_a_suppression(self):
-        self.write(".gitattributes", "*.py -diff\n")
+        self.write(".gitattributes", "*.py -diff\n*.min.js -diff\n")
         self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
-        result = self.guard()
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("app.py", result.stdout)
-        self.assertIn("binary", result.stdout)
-        self.commit("the attribute, then a later suppression")
-        self.write("app.py", "x = 1\nimport os  # noqa: F401\nimport sys  # noqa: F401\n")
-        self.assertEqual(self.guard().returncode, 2)
+        self.write("web/app.min.js", "var a=1;\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+        self.write("app.py", "x = 1\n")
+        self.commit("the attributes")
+        self.write("web/app.min.js", "var a=2;\n")
+        self.assertPasses(self.guard())
+        self.write("web/app.min.js", "var a=2; // eslint-disable-line\n")
+        self.assertFails(self.guard(), "web/app.min.js: `eslint-disable-line` lacks")
+        self.write("web/app.min.js", "var a=2;\n")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.commit("an approved suppression")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.assertFails(self.guard(LINTEL_OWNER="1"), "app.py:2: expired")
+        head = self.commit("it expires")
+        self.assertFails(self.guard("--base", head, "--head", head), "app.py:2: expired")
+
+    def test_a_textconv_driver_cannot_hide_a_suppression(self):
+        self.write(".gitattributes", "*.py diff=strip\n")
+        self.commit("attribute")
+        git(self.dir, "config", "diff.strip.textconv", "sed s/noqa//")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
+    def test_lines_that_look_like_diff_headers_or_line_breaks_cannot_hide_a_suppression(self):
+        self.write("app.py", "x = 1\n++ b/notes.md\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+        self.write("app.py", "x = 1\ny = 2  \u2028# noqa: E501\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: E501` lacks")
+
+    def test_a_sha256_repo_judges_root_commits_and_unrelated_merges(self):
+        repo = Path(tempfile.mkdtemp())
+        git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        (repo / "app.py").write_text("import os  # noqa: F401\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--no-verify", "-m", "root")
+        head = git(repo, "rev-parse", "HEAD")
+        self.assertFails(self.guard("--pre-push", cwd=repo, PRE_COMMIT_FROM_REF="0" * 64, PRE_COMMIT_TO_REF=head),
+                         "app.py: `# noqa: F401` lacks")
 
     def test_paths_git_quotes_are_judged(self):
         self.write("we\tird.py", "y = 1\n")
+        self.write("a b.py", "y = 1\n")
+        self.write("c d\\e.py", "y = 1\n")
         self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 1}}})
         base = self.commit("odd names")
         self.write("we\tird.py", "y = 1\nimport os  # noqa: F401\n")
+        self.write("a b.py", "y = 1\nimport os  # noqa: E401\n")
+        self.write("c d\\e.py", "y = 1\nimport os  # noqa: E402\n")
         self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 5}}})
         self.write("svc\tb/ruff.toml", "x = 1\n")
         result = self.guard()
-        self.assertFails(result, "we\tird.py: `# noqa: F401` lacks", 'we"b/eslint-suppressions.json: a.ts [no-empty] 1 -> 5',
+        self.assertFails(result, "we\tird.py: `# noqa: F401` lacks", "a b.py: `# noqa: E401` lacks",
+                         "c d\\e.py: `# noqa: E402` lacks", 'we"b/eslint-suppressions.json: a.ts [no-empty] 1 -> 5',
                          "svc\tb/ruff.toml: changed")
         head = self.commit("odd names, worse")
         self.assertFails(self.guard("--base", base, "--head", head), "we\tird.py", 'we"b/eslint-suppressions.json')

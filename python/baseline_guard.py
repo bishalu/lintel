@@ -53,6 +53,11 @@ HINTS = {
 }
 SOURCE_SUFFIXES = (".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".astro", ".vue",
                    ".svelte", ".sh", ".bash")
+# Source files are read as text whatever .gitattributes says, so a `-diff` or `binary` attribute cannot hide a
+# suppression; everything else as git shows it, so large binaries are not diffed or searched as text.
+AS_TEXT = tuple(f"*{suffix}" for suffix in SOURCE_SUFFIXES)
+OTHERS = (".", *(f":(exclude){glob}" for glob in AS_TEXT))
+PATHSPEC_MODES = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 SHELL_SHEBANG = re.compile(r"#!.*\b(?:ba|da|k|z)?sh\b")
 SUPPRESSION = re.compile(r"#\s*(?:(?:ruff|flake8):\s*)?(?i:noqa)\b|#\s*ruff:\s*(?:ignore|disable)\b|#\s*type:\s*ignore"
                          r"|#\s*pyright:\s*(?:ignore|basic|standard|report\w+\s*=)|eslint-disable|/\*\s*eslint\s"
@@ -67,7 +72,7 @@ STRICT_TS = ("strict", "noImplicitAny", "strictNullChecks", "noUncheckedIndexedA
              "noImplicitReturns", "noFallthroughCasesInSwitch", "noUnusedLocals", "noUnusedParameters")
 TSCONFIG_FILES = ("include", "exclude", "files", "extends")
 PYPROJECT_TABLES = ("ruff", "pyright", "importlinter", "lintel", "vulture", "pytest")
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 Findings = list[tuple[str, str]]  # (README anchor, message)
 _K = TypeVar("_K")
 
@@ -80,7 +85,7 @@ def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProce
     """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
     in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
     run = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
-                         text=True, errors="replace")
+                         text=True, errors="replace", env={k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES})
     if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
@@ -93,6 +98,12 @@ def git(*args: str, ok: tuple[int, ...] = (0,)) -> str:
 
 def is_commit(ref: str) -> bool:
     return bool(git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", ok=(0, 1)).strip())
+
+
+@functools.cache
+def empty_tree() -> str:
+    """The empty tree's id in this repository's hash (SHA-1 or SHA-256): the parent of a root commit."""
+    return git("hash-object", "-t", "tree", "/dev/null").strip()
 
 
 @functools.cache
@@ -253,12 +264,12 @@ class Parents:
         if not self.merge_base and git("rev-parse", "--is-shallow-repository").strip() == "true":
             raise GuardError("no merge base found, and this clone is shallow, so its history may stop before the "
                              "merge base: run `git fetch --unshallow`, then retry")
-        self.merge_base = self.merge_base or EMPTY_TREE
+        self.merge_base = self.merge_base or empty_tree()
         self.moved = [differences(self.merge_base, base) for base in bases]
-        if len(bases) == 2 and self.merge_base != EMPTY_TREE:
+        if len(bases) == 2 and self.merge_base != empty_tree():
             try:  # exit 1: conflicts, listed after the merged tree
                 tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", *bases,
-                                        ok=(0, 1)).splitlines() or [""]
+                                        ok=(0, 1)).split("\n") or [""]
             except GuardError as error:
                 raise GuardError(f"{error} (judging a merge needs git 2.38 or later)") from error
             if not tree:
@@ -315,27 +326,26 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
-    numstat = git("diff", "-z", "--numstat", "--no-renames", "--no-textconv", *diff_args(base, head)).split("\0")
-    for entry in filter(None, numstat):
-        lines_added, _, name = entry.split("\t", 2)
-        if lines_added == "-" and is_source(head, name):
-            raise GuardError(f"git shows {name} as binary (a `-diff` or `binary` attribute in .gitattributes?), so its "
-                             "suppressions cannot be counted: drop that attribute for source files")
-    path = None
-    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
-                    "--dst-prefix=b/", *diff_args(base, head)).splitlines():
-        if line.startswith(("diff --git", "--- ")):
-            continue
-        if line.startswith("+++ "):
-            name = unquote(line[4:])
+    diff = ("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
+            "--dst-prefix=b/", *diff_args(base, head))
+    path, pending = None, 0  # pending: the hunk's -/+ lines still to read, so a line of content is never a header
+    for line in (git(*diff, "--text", "--", *AS_TEXT) + git(*diff, "--", *OTHERS)).split("\n"):
+        if pending:
+            if line.startswith("\\"):  # "\ No newline at end of file"
+                continue
+            pending -= 1
+            if path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
+                (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
+        elif hunk := HUNK.match(line):
+            pending = sum(1 if count is None else int(count) for count in hunk.groups())
+        elif line.startswith("+++ "):
+            name = unquote(line[4:].removesuffix("\t"))  # git ends a header path holding a space with a tab
             path = name[2:] if name.startswith("b/") and is_source(head, name[2:]) else None
-        elif path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
-            (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
     return {file: comments - removed.get(file, Counter()) for file, comments in added.items()}
 
 
 def suppressions_in(ref: str | None, path: str) -> Counter[str]:
-    return Counter(line[match.start():].strip() for line in read(ref, path).splitlines()
+    return Counter(line[match.start():].strip() for line in read(ref, path).split("\n")
                    if (match := SUPPRESSION.search(line)))
 
 
@@ -361,8 +371,10 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
-    for line in git("grep", "-I", "-n", "--null", "--no-color", "-E", "until=[0-9]{4}-", *([head] if head else []),
-                    ok=(0, 1)).splitlines():  # exit 1: no match
+    pattern, tree = ("-n", "--null", "--no-color", "-E", "-e", "until=[0-9]{4}-"), [head] if head else []
+    found = (git("grep", "--text", *pattern, *tree, "--", *AS_TEXT, ok=(0, 1))  # exit 1: no match
+             + git("grep", "-I", *pattern, *tree, "--", *OTHERS, ok=(0, 1)))
+    for line in filter(None, found.split("\n")):
         path, number, text = line.split("\0", 2)
         path = path.removeprefix(f"{head}:")
         if (date := until(text)) and date < today and SUPPRESSION.search(text) and is_source(head, path):
@@ -387,7 +399,7 @@ def pushed_commits(head: str) -> list[tuple[list[str], str]]:
     if known and not is_commit(known[0]):
         raise GuardError(f"the remote's tip {known[0]} is not in this clone: run `git fetch`, then push again")
     lines = git("rev-list", "--reverse", "--parents", head, "--not", *known, "--remotes").splitlines()
-    return [(line.split()[1:] or [EMPTY_TREE], line.split()[0]) for line in lines]
+    return [(line.split()[1:] or [empty_tree()], line.split()[0]) for line in lines]
 
 
 def unborn() -> bool:
