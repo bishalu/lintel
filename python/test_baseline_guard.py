@@ -14,7 +14,7 @@ Z40 = "0" * 40
 FAILING_GIT = """#!/bin/sh
 n=$(( $(cat "$GIT_CALLS") + 1 ))
 echo "$n" > "$GIT_CALLS"
-if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit 128; fi
+if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit "$GIT_FAIL_STATUS"; fi
 exec {git} "$@"
 """
 
@@ -490,22 +490,23 @@ class BaselineGuard(unittest.TestCase):
 
     # git errors: the guard cannot judge a change it cannot read, so every git failure stops it (exit 2)
 
-    def guard_with_git_failing_at(self, call, *args, **env):
-        """The guard, with its call-th git invocation failing (0: none fails); also returns how many it made."""
+    def guard_with_git_failing_at(self, call, *args, cwd=None, status=128, **env):
+        """The guard, with its call-th git invocation failing with `status` and an error message (0: none fails); also
+        returns how many git calls it made. Status 1 with a message is an error too, not "no match" or "no such ref"."""
         bin_dir = Path(tempfile.mkdtemp())
         (bin_dir / "git").write_text(FAILING_GIT.format(git=shutil.which("git")))
         (bin_dir / "git").chmod(0o755)
         (bin_dir / "calls").write_text("0\n")
-        result = self.guard(*args, PATH=f"{bin_dir}:{os.environ['PATH']}", GIT_CALLS=str(bin_dir / "calls"),
-                            GIT_FAIL_AT=str(call), **env)
+        result = self.guard(*args, cwd=cwd, PATH=f"{bin_dir}:{os.environ['PATH']}", GIT_CALLS=str(bin_dir / "calls"),
+                            GIT_FAIL_AT=str(call), GIT_FAIL_STATUS=str(status), **env)
         return result, int((bin_dir / "calls").read_text())
 
-    def assertEveryGitFailureFailsClosed(self, *args, **env):
-        result, calls = self.guard_with_git_failing_at(0, *args, **env)
+    def assertEveryGitFailureFailsClosed(self, *args, cwd=None, **env):
+        result, calls = self.guard_with_git_failing_at(0, *args, cwd=cwd, **env)
         self.assertGreater(calls, 3, result.stdout + result.stderr)
-        for call in range(1, calls + 1):
-            with self.subTest(args=args, call=call):
-                result, _ = self.guard_with_git_failing_at(call, *args, **env)
+        for call, status in ((call, status) for call in range(1, calls + 1) for status in (128, 1)):
+            with self.subTest(args=args, call=call, status=status):
+                result, _ = self.guard_with_git_failing_at(call, *args, cwd=cwd, status=status, **env)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn("injected failure", result.stdout)
                 self.assertIn("fails closed", result.stdout)
@@ -535,6 +536,34 @@ class BaselineGuard(unittest.TestCase):
         self.write("tsconfig.json", {"compilerOptions": {"strict": False}})
         self.assertEveryGitFailureFailsClosed()
         self.assertEveryGitFailureFailsClosed(LINTEL_OWNER="1")
+
+    def test_every_git_failure_in_a_repo_without_commits_fails_closed(self):
+        fresh = new_repo()
+        (fresh / "app.py").write_text("import os  # noqa: F401\n")
+        self.assertPasses(self.guard(cwd=fresh))
+        self.assertEveryGitFailureFailsClosed(cwd=fresh)
+
+    def test_a_merge_with_no_merge_base_in_a_shallow_clone_fails_closed(self):
+        git(self.dir, "checkout", "-q", "-b", "stale")
+        self.write("stale.py", "z = 1\n")
+        self.commit("stale")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401  reason=x; " + FUTURE + "\n")
+        self.commit("owner-approved noqa")
+        for n in range(3):
+            self.write("more.py", f"m = {n}\n")
+            self.commit(f"more {n}")
+        shallow = Path(tempfile.mkdtemp()) / "shallow"
+        git(self.dir.parent, "clone", "-q", "--depth", "2", "--no-single-branch", f"file://{self.dir}", str(shallow))
+        git(shallow, "config", "user.email", "t@t")
+        git(shallow, "config", "user.name", "t")
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", "--allow-unrelated-histories", "origin/stale"],
+                       cwd=shallow, capture_output=True, text=True)
+        self.assertTrue((shallow / ".git" / "MERGE_HEAD").exists())
+        result = self.guard(cwd=shallow)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("git fetch --unshallow", result.stdout)
 
     def test_a_push_whose_remote_tip_is_not_in_the_clone_fails_closed_and_says_to_fetch(self):
         self.write("app.py", "x = 1\nimport os  # noqa: F401\n")

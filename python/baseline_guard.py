@@ -76,9 +76,10 @@ class GuardError(Exception):
 
 
 def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
-    """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change"."""
+    """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
+    in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
     run = subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, errors="replace")
-    if run.returncode not in ok:
+    if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
     return run
@@ -241,12 +242,18 @@ class Parents:
         if len(bases) == 1:
             return
         # exit 1 with no output: no common ancestor (unrelated histories); any other failure raises
-        self.merge_base = git("merge-base", "--octopus", *bases, ok=(0, 1)).strip() or EMPTY_TREE
+        self.merge_base = git("merge-base", "--octopus", *bases, ok=(0, 1)).strip()
+        if not self.merge_base and git("rev-parse", "--is-shallow-repository").strip() == "true":
+            raise GuardError("no merge base found, and this clone is shallow, so its history may stop before the "
+                             "merge base: run `git fetch --unshallow`, then retry")
+        self.merge_base = self.merge_base or EMPTY_TREE
         self.moved = [differences(self.merge_base, base) for base in bases]
         if len(bases) == 2 and self.merge_base != EMPTY_TREE:
-            # exit 1: conflicts, listed after the merged tree
-            tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", *bases,
-                                    ok=(0, 1)).splitlines() or [""]
+            try:  # exit 1: conflicts, listed after the merged tree
+                tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", *bases,
+                                        ok=(0, 1)).splitlines() or [""]
+            except GuardError as error:
+                raise GuardError(f"{error} (judging a merge needs git 2.38 or later)") from error
             if not tree:
                 raise GuardError(f"`git merge-tree` printed no merged tree for {' '.join(bases)}")
             self.clean = {path for moved in self.moved for path in moved} - set(conflicted)

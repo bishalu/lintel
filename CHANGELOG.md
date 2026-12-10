@@ -6,7 +6,9 @@
   failed merge-base made a merge look like unrelated history, a failed diff or grep looked like no change, and a
   push whose remote tip was not in the clone checked no commits. Each passed. Now the guard prints the failing
   command and exits 2 ([Git errors](python/README.md#git-errors)). A push whose remote tip is missing says to run
-  `git fetch`.
+  `git fetch`. A quiet non-zero answer (merge-base, grep, rev-parse) counts only when git printed no error with it.
+  A merge with no merge base in a shallow clone fails closed and says to run `git fetch --unshallow`, instead of
+  being judged as unrelated history. Judging a merge needs git 2.38 or later, and the error says so.
 - The guard reads files from a ref's tree listing, so a submodule (such as the `.lint-config` pin) is never read
   as a file.
 - Docs links in rules and Ruff messages point at v0.2.3.
