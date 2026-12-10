@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,12 @@ GUARD = Path(__file__).with_name("baseline_guard.py")
 FUTURE = "until=2999-01-01"
 PAST = "until=2000-01-01"
 Z40 = "0" * 40
+FAILING_GIT = """#!/bin/sh
+n=$(( $(cat "$GIT_CALLS") + 1 ))
+echo "$n" > "$GIT_CALLS"
+if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit 128; fi
+exec {git} "$@"
+"""
 
 
 def git(cwd, *args):
@@ -480,6 +487,73 @@ class BaselineGuard(unittest.TestCase):
         result = self.guard()
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn("MERGE_HEAD names an unknown commit", result.stdout)
+
+    # git errors: the guard cannot judge a change it cannot read, so every git failure stops it (exit 2)
+
+    def guard_with_git_failing_at(self, call, *args, **env):
+        """The guard, with its call-th git invocation failing (0: none fails); also returns how many it made."""
+        bin_dir = Path(tempfile.mkdtemp())
+        (bin_dir / "git").write_text(FAILING_GIT.format(git=shutil.which("git")))
+        (bin_dir / "git").chmod(0o755)
+        (bin_dir / "calls").write_text("0\n")
+        result = self.guard(*args, PATH=f"{bin_dir}:{os.environ['PATH']}", GIT_CALLS=str(bin_dir / "calls"),
+                            GIT_FAIL_AT=str(call), **env)
+        return result, int((bin_dir / "calls").read_text())
+
+    def assertEveryGitFailureFailsClosed(self, *args, **env):
+        result, calls = self.guard_with_git_failing_at(0, *args, **env)
+        self.assertGreater(calls, 3, result.stdout + result.stderr)
+        for call in range(1, calls + 1):
+            with self.subTest(args=args, call=call):
+                result, _ = self.guard_with_git_failing_at(call, *args, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("injected failure", result.stdout)
+                self.assertIn("fails closed", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_git_error_in_merge_judging_fails_closed(self):
+        self.branch_then_advance_main()
+        git(self.dir, "checkout", "-q", "-b", "stale", "main~1")
+        self.write("stale.py", "z = 1\n")
+        self.commit("a branch from before main's owner-approved changes")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("app.py", "x = 1\n")
+        main = self.commit("owner drops the noqa")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "stale")
+        git(self.dir, "checkout", "main~1", "--", "app.py")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401`")
+        self.assertEveryGitFailureFailsClosed()
+        self.assertEveryGitFailureFailsClosed("--base", "HEAD", "--head", self.snapshot())
+        head = self.commit("merge stale, taking back its noqa")
+        self.assertEveryGitFailureFailsClosed("--pre-push", PRE_COMMIT_FROM_REF=main, PRE_COMMIT_TO_REF=head)
+
+    def test_every_git_failure_in_a_plain_commit_fails_closed(self):
+        self.write("tsconfig.json", {"compilerOptions": {"strict": True}})
+        self.commit("tsconfig")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.write("tsconfig.json", {"compilerOptions": {"strict": False}})
+        self.assertEveryGitFailureFailsClosed()
+        self.assertEveryGitFailureFailsClosed(LINTEL_OWNER="1")
+
+    def test_a_push_whose_remote_tip_is_not_in_the_clone_fails_closed_and_says_to_fetch(self):
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        head = self.commit("sneak")
+        result = self.guard("--pre-push", PRE_COMMIT_FROM_REF="1" * 40, PRE_COMMIT_TO_REF=head)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("git fetch", result.stdout)
+
+    def test_a_submodule_bump_is_judged_in_range_mode(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        git(self.dir / ".lint-config", "checkout", "-q", "HEAD~1")
+        head = self.commit("move the pin")
+        self.assertFails(self.guard("--base", base, "--head", head), ".lint-config: changed", "LINTEL_OWNER=1")
+        self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=base, PRE_COMMIT_TO_REF=head,
+                                     LINTEL_OWNER="1"), "allowed: .lint-config")
 
 
 if __name__ == "__main__":

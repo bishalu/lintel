@@ -20,6 +20,8 @@ A merge is judged only on its own edits and conflict resolutions (class Parents)
 merge of the parents gives is not its change, and suppressions and baseline counts may reach what that merge keeps.
 With --base HEAD during a merge (MERGE_HEAD), each MERGE_HEAD commit is a parent too.
 
+Any git failure stops the guard with exit 2: a change it cannot read is not judged a pass (fails closed).
+
 Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF] | --pre-push]
   --pre-push checks each pushed commit that no remote has yet, against its parents, up to PRE_COMMIT_TO_REF (set by
   the pre-commit framework).
@@ -45,6 +47,8 @@ HINTS = {
     "suppressions": "Fix the code instead of suppressing it. A new suppression needs the owner and `reason=...; "
                     "until=YYYY-MM-DD`. An expired one: fix the code and delete it, or the owner extends it.",
     "lint-config": "Lint config changes need the owner. Fix the code instead, or fix the rule in lintel.",
+    "git-errors": "The guard could not read the change, so it fails closed. Fix what git reports and rerun; for a "
+                  "push, run `git fetch` first so every commit the remote has is in this clone.",
 }
 SOURCE_SUFFIXES = (".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".astro", ".vue",
                    ".svelte", ".sh", ".bash")
@@ -67,17 +71,45 @@ Findings = list[tuple[str, str]]  # (README anchor, message)
 _K = TypeVar("_K")
 
 
-def git(*args: str) -> str:
+class GuardError(Exception):
+    """The guard cannot read what it must judge; main() reports it and exits 2."""
+
+
+def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change"."""
     run = subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, errors="replace")
-    return run.stdout if run.returncode == 0 else ""
+    if run.returncode not in ok:
+        raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
+                         f"{run.stderr.strip() or 'git printed no message'}")
+    return run
+
+
+def git(*args: str, ok: tuple[int, ...] = (0,)) -> str:
+    return git_run(*args, ok=ok).stdout
+
+
+def is_commit(ref: str) -> bool:
+    return bool(git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", ok=(0, 1)).strip())
+
+
+@functools.cache
+def blobs(ref: str) -> dict[str, str]:
+    """Each file in ref's tree, with its blob id. Submodules (gitlinks) are not files."""
+    entries = (entry.split("\t", 1) for entry in git("ls-tree", "-r", "-z", "--full-tree", ref).split("\0") if entry)
+    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
 
 
 def read(ref: str | None, path: str) -> str:
-    """`path` at `ref`, or in the working tree when ref is None; "" when absent."""
+    """`path` at `ref`, or in the working tree when ref is None; "" when it is not a file there."""
+    if ref is not None:
+        blob = blobs(ref).get(path)
+        return git("cat-file", "blob", blob) if blob else ""
     try:
-        return Path(path).read_text(errors="replace") if ref is None else git("show", f"{ref}:{path}")
-    except OSError:
+        return Path(path).read_text(errors="replace")
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return ""
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 @functools.cache
@@ -181,7 +213,7 @@ def differences(base: str, head: str | None) -> dict[str, str]:
 
 
 def exists(ref: str | None, path: str) -> bool:
-    return Path(path).is_file() if ref is None else bool(git("rev-parse", "--verify", "--quiet", f"{ref}:{path}"))
+    return Path(path).is_file() if ref is None else path in blobs(ref)
 
 
 def allowed(base: Counter[_K], parents: list[Counter[_K]]) -> Counter[_K]:
@@ -208,15 +240,17 @@ class Parents:
         self.clean: set[str] = set()
         if len(bases) == 1:
             return
-        self.merge_base = git("merge-base", "--octopus", *bases).strip() or EMPTY_TREE
+        # exit 1 with no output: no common ancestor (unrelated histories); any other failure raises
+        self.merge_base = git("merge-base", "--octopus", *bases, ok=(0, 1)).strip() or EMPTY_TREE
         self.moved = [differences(self.merge_base, base) for base in bases]
         if len(bases) == 2 and self.merge_base != EMPTY_TREE:
-            run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", *bases],
-                                 capture_output=True, text=True, errors="replace")
-            tree, *conflicted = run.stdout.splitlines() or [""]
-            if run.returncode in (0, 1) and tree:  # 1: conflicts, listed after the merged tree
-                self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
-                self.clean -= differences(tree, head).keys()
+            # exit 1: conflicts, listed after the merged tree
+            tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", *bases,
+                                    ok=(0, 1)).splitlines() or [""]
+            if not tree:
+                raise GuardError(f"`git merge-tree` printed no merged tree for {' '.join(bases)}")
+            self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
+            self.clean -= differences(tree, head).keys()
 
     def movers(self, path: str) -> list[str]:
         """The parents that moved path; every parent when none did, as for a commit's single parent."""
@@ -306,7 +340,8 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
-    for line in git("grep", "-I", "-n", "--null", "-E", "until=[0-9]{4}-", *([head] if head else [])).splitlines():
+    for line in git("grep", "-I", "-n", "--null", "-E", "until=[0-9]{4}-", *([head] if head else []),
+                    ok=(0, 1)).splitlines():  # exit 1: no match
         path, number, text = line.split("\0", 2)
         path = path.removeprefix(f"{head}:")
         if (date := until(text)) and date < today and SUPPRESSION.search(text) and is_source(head, path):
@@ -315,37 +350,56 @@ def expired(head: str | None, problems: Findings) -> None:
 
 def merge_heads() -> list[str]:
     """The other parents of the merge being committed (several for an octopus); [] when no merge is in progress."""
+    path = Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip())
     try:
-        return Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip()).read_text().split()
-    except OSError:
+        return path.read_text().split()
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 def pushed_commits(head: str) -> list[tuple[list[str], str]]:
     """(parents, commit) for each commit being pushed that no remote has yet; a root commit's parent is the empty tree."""
     remote_tip = os.environ.get("PRE_COMMIT_FROM_REF", "").strip("0")
     known = [os.environ["PRE_COMMIT_FROM_REF"]] if remote_tip else []
+    if known and not is_commit(known[0]):
+        raise GuardError(f"the remote's tip {known[0]} is not in this clone: run `git fetch`, then push again")
     lines = git("rev-list", "--reverse", "--parents", head, "--not", *known, "--remotes").splitlines()
     return [(line.split()[1:] or [EMPTY_TREE], line.split()[0]) for line in lines]
 
 
+def unborn() -> bool:
+    """Whether HEAD names a branch that has no commit yet. A HEAD that cannot be read is not unborn."""
+    branch = git("symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()  # exit 1: detached
+    return bool(branch) and git_run("show-ref", "--verify", "--quiet", branch, ok=(0, 1)).returncode == 1
+
+
 def main() -> int:
+    try:
+        return judge()
+    except GuardError as error:
+        sys.stdout.write(f"baseline-guard: {error}\n\n{HINTS['git-errors']} See {DOCS}#git-errors\n")
+        return 2
+
+
+def judge() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--head", help="compare with this ref instead of the working tree")
     parser.add_argument("--pre-push", action="store_true", help="range from PRE_COMMIT_FROM_REF and PRE_COMMIT_TO_REF")
     args = parser.parse_args()
-    os.chdir(git("rev-parse", "--show-toplevel").strip() or ".")
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
     head = os.environ.get("PRE_COMMIT_TO_REF") or "HEAD" if args.pre_push else args.head
     for ref in [args.base, head] if not args.pre_push else [head]:
-        if ref and not git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
-            if ref == "HEAD" and not args.pre_push:
+        if ref and not is_commit(ref):
+            if ref == "HEAD" and not args.pre_push and unborn():
                 return 0  # no commits yet: nothing to compare against
             sys.stdout.write(f"baseline-guard: unknown ref {ref}\n")
             return 2
     parents = [args.base, *(merge_heads() if args.base == "HEAD" else [])]
     for ref in parents[1:]:
-        if not git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
+        if not is_commit(ref):
             sys.stdout.write(f"baseline-guard: MERGE_HEAD names an unknown commit {ref}\n")
             return 2
     comparisons = pushed_commits(head) if args.pre_push else [(parents, head)]

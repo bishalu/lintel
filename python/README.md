@@ -92,6 +92,11 @@ pushed ref, so push one branch at a time.
 The guard stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
 hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as guard bugs.
 
+## Git errors
+The guard judges only what git shows it, so any git failure stops it with exit 2 and the failing command, instead of
+being read as "no change". Fix what git reports and rerun. For a push, the usual cause is a remote tip this clone
+does not have: run `git fetch`, then push again.
+
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly
 `@AGENTS.md` (Claude Code reads only CLAUDE.md), and an AGENTS.md over 100 lines (it is a map; rules live in checks).
