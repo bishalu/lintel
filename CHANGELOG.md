@@ -11,12 +11,16 @@
   being judged as unrelated history. Judging a merge needs git 2.38 or later, and the error says so.
 - The guard no longer misses a change git hides or decorates. Source files (scripts without a suffix too) are diffed
   and searched as text whatever `.gitattributes` says, so a `-diff` or `binary` attribute hides neither a new nor an
-  expired suppression (other files, such as large binaries, are not read as text). Diffs ignore textconv drivers.
-  Paths git quotes or ends with a tab (a space, tab, quote or backslash in the name) are read correctly. `color.*` set
-  to `always` and pathspec environment variables no longer change what git prints. The diff is read hunk by hunk,
-  counting each side's lines (so context lines git adds are handled), and split only on newlines, so a line of content
-  cannot pose as a header or split into two. Conflicted merge paths are read NUL-separated, so a quoted name is still
-  judged. The empty tree comes from the repository's own hash, so SHA-256 repositories work.
+  expired suppression (other files, such as large binaries, are not read as text). Diffs ignore textconv drivers, and
+  submodule settings (`diff.ignoreSubmodules`, `ignore = all` in `.gitmodules`, `submodule.recurse`) neither hide a
+  lintel pin bump nor make the expiry search read lintel's own files. git output is decoded by hand, so a lone
+  carriage return cannot split a line, and a symlink is read as its target path, as git stores it. Renaming a script
+  keeps its suppressions judged as before. Paths git quotes or ends with a tab (a space, tab, quote or backslash in
+  the name) are read correctly. `color.*` set to `always` and pathspec environment variables no longer change what git
+  prints. The diff is read hunk by hunk, counting each side's lines (so context lines git adds are handled), and split
+  only on newlines, so a line of content cannot pose as a header or split into two. Conflicted merge paths are read
+  NUL-separated, so a quoted name is still judged. The empty tree comes from the repository's own hash, so SHA-256
+  repositories work.
 - Docs links in rules and Ruff messages point at v0.2.3.
 
 ## 0.2.2

@@ -652,6 +652,32 @@ class BaselineGuard(unittest.TestCase):
             self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head),
                              f"{name}: changed")
 
+    def test_renaming_a_script_without_a_suffix_keeps_its_judged_suppressions(self):
+        self.write("deploy", "#!/bin/bash\necho hi  # ast-grep-ignore\n")
+        base = self.commit("a suppression from before lintel")
+        (self.dir / "deploy").rename(self.dir / "deploy.sh")
+        self.assertPasses(self.guard("--base", base, "--head", self.commit("rename")))
+
+    def test_a_carriage_return_cannot_split_a_suppression_off_its_line(self):
+        self.write("app.js", "var a = 1;\n")
+        self.commit("js")
+        self.write("app.js", "var a = 1;\r// eslint-disable-next-line no-console\nconsole.log(a);\n")
+        self.assertFails(self.guard(), "app.js: `eslint-disable-next-line no-console` lacks")
+
+    def test_a_file_git_grep_cannot_read_fails_closed(self):
+        self.write("a.py", f"import os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.write("b.py", f"import os  # noqa: F401  reason=x; {PAST}\n")
+        self.commit("suppressions")
+        git(self.dir, "config", "core.trustctime", "false")
+        git(self.dir, "config", "core.checkStat", "minimal")
+        (self.dir / "b.py").chmod(0)
+        try:
+            result = self.guard(LINTEL_OWNER="1")
+        finally:
+            (self.dir / "b.py").chmod(0o644)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("b.py", result.stdout)
+
     def test_paths_git_quotes_are_judged(self):
         self.write("we\tird.py", "y = 1\n")
         self.write("a b.py", "y = 1\n")
@@ -699,6 +725,40 @@ class BaselineGuard(unittest.TestCase):
         self.assertFails(self.guard("--base", base, "--head", head), ".lint-config: changed", "LINTEL_OWNER=1")
         self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=base, PRE_COMMIT_TO_REF=head,
                                      LINTEL_OWNER="1"), "allowed: .lint-config")
+
+
+    def test_submodule_settings_cannot_hide_a_bump_or_search_the_submodule(self):
+        rules = new_repo()
+        (rules / "fixture.py").write_text(f"import os  # noqa: F401  reason=x; {PAST}\n")
+        git(rules, "add", "-A")
+        git(rules, "commit", "-q", "-m", "v1")
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        git(self.dir, "config", "diff.ignoreSubmodules", "all")
+        git(self.dir, "config", "submodule.recurse", "true")
+        self.assertPasses(self.guard("--base", base, "--head", base))
+        git(self.dir / ".lint-config", "checkout", "-q", "HEAD~1")
+        self.assertFails(self.guard(), ".lint-config: changed", "LINTEL_OWNER=1")
+        head = self.commit("move the pin")
+        self.assertFails(self.guard("--base", base, "--head", head), ".lint-config: changed", "LINTEL_OWNER=1")
+        git(self.dir, "config", "--unset", "diff.ignoreSubmodules")
+        self.write(".gitmodules", (self.dir / ".gitmodules").read_text() + "\tignore = all\n")
+        self.commit("ignore the submodule")
+        git(self.dir / ".lint-config", "checkout", "-q", "-")
+        self.assertFails(self.guard(), ".lint-config: changed", "LINTEL_OWNER=1")
+
+    def test_a_carriage_return_cannot_hide_a_python_suppression(self):
+        self.write("app.py", "x = 1\ny = 2\r+0\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
+    def test_a_symlink_without_a_suffix_is_read_as_git_reads_it(self):
+        os.symlink("/dev/zero", self.dir / "zero")
+        os.symlink("loop", self.dir / "loop")
+        self.commit("links")
+        result = subprocess.run([sys.executable, "-I", str(GUARD)], cwd=self.dir, capture_output=True, text=True,
+                                timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

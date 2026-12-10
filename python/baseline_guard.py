@@ -84,8 +84,11 @@ class GuardError(Exception):
 def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
     in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
-    run = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
-                         text=True, errors="replace", env={k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES})
+    raw = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
+                         env={k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES}, check=False)
+    # decoded by hand: text mode would turn a lone carriage return into a line break and split a line of content
+    run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="replace"),
+                                      raw.stderr.decode(errors="replace"))
     if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
@@ -119,7 +122,9 @@ def read(ref: str | None, path: str) -> str:
         blob = blobs(ref).get(path)
         return git("cat-file", "blob", blob) if blob else ""
     try:
-        return Path(path).read_text(errors="replace")
+        if Path(path).is_symlink():  # git stores a link's target, and never follows it
+            return os.readlink(path)
+        return Path(path).read_bytes().decode(errors="replace")  # as git reads it: a carriage return is not a line break
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return ""
     except OSError as error:
@@ -222,14 +227,19 @@ def diff_args(base: str, head: str | None) -> list[str]:
 
 def differences(base: str, head: str | None) -> dict[str, str]:
     """Each path that differs between base and head (the working tree when None), with its status letter."""
-    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", *diff_args(base, head)).split("\0")[:-1]
+    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", "--ignore-submodules=none",
+                 *diff_args(base, head)).split("\0")[:-1]
     return dict(zip(fields[1::2], fields[::2], strict=True))
 
 
-def pathspecs(head: str | None, paths: Iterable[str]) -> tuple[list[str], list[str]]:
-    """Pathspecs for the source files among paths, to read as text, and for everything else. A script without a
-    suffix is a source file by its shebang, so it is named one by one."""
-    scripts = [path for path in paths if Path(path).suffix == "" and is_source(head, path)]
+def scripts(ref: str | None, paths: Iterable[str]) -> list[str]:
+    """The paths that are source files at ref only by their shebang, having no suffix."""
+    return [path for path in paths if Path(path).suffix == "" and is_source(ref, path)]
+
+
+def pathspecs(scripts: list[str]) -> tuple[list[str], list[str]]:
+    """Pathspecs for the source files, to read as text, and for everything else. A script without a suffix is a source
+    file by its shebang, so it is named one by one."""
     return ([*AS_TEXT, *(f":(literal){path}" for path in scripts)],
             [".", *(f":(exclude){glob}" for glob in AS_TEXT), *(f":(exclude,literal){path}" for path in scripts)])
 
@@ -334,9 +344,12 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
-    diff = ("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
-            "--dst-prefix=b/", *diff_args(base, head))
-    text, others = pathspecs(head, [path for path, status in differences(base, head).items() if status != "D"])
+    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv",
+            "--src-prefix=a/", "--dst-prefix=b/", *diff_args(base, head))
+    # a deleted script is judged at base, so a rename keeps both of its ends in the same diff
+    moved = differences(base, head)
+    text, others = pathspecs(scripts(head, [path for path, status in moved.items() if status != "D"])
+                             + scripts(base, [path for path, status in moved.items() if status == "D"]))
     # old, new: the hunk's lines still to read on each side (git may add context lines), so content is never a header
     path, old, new = None, 0, 0
     for line in (git(*diff, "--text", "--", *text) + git(*diff, "--", *others)).split("\n"):
@@ -382,9 +395,9 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
-    pattern, tree = ("-n", "--null", "--no-color", "-E", "-e", "until=[0-9]{4}-"), [head] if head else []
+    pattern, tree = ("--no-recurse-submodules", "-n", "--null", "--no-color", "-E", "-e", "until=[0-9]{4}-"), [head] if head else []
     tracked = blobs(head) if head else git("ls-files", "-z").split("\0")[:-1]
-    text, others = pathspecs(head, tracked)
+    text, others = pathspecs(scripts(head, tracked))
     found = (git("grep", "--text", *pattern, *tree, "--", *text, ok=(0, 1))  # exit 1: no match
              + git("grep", "-I", *pattern, *tree, "--", *others, ok=(0, 1)))
     for line in filter(None, found.split("\n")):
