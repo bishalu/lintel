@@ -82,11 +82,15 @@ class GuardError(Exception):
     """The guard cannot read what it must judge; main() reports it and exits 2."""
 
 
+# LC_ALL=C keeps git's messages in English (gettext ignores LANGUAGE under it), so its `error:` prefix is recognized
+GIT_ENV = {**{k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES}, "LC_ALL": "C"}
+
+
 def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
     in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
     raw = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
-                         env={k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES}, check=False)
+                         env=GIT_ENV, check=False)
     # decoded by hand: text mode would turn a lone carriage return into a line break and split a line of content.
     # surrogateescape keeps bytes that are not UTF-8, so a path that holds them still names its file.
     run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="surrogateescape"),
@@ -137,7 +141,20 @@ def read(ref: str | None, path: str) -> str:
 
 @functools.cache
 def is_source(ref: str | None, path: str) -> bool:
-    return path.endswith(SOURCE_SUFFIXES) or (Path(path).suffix == "" and bool(SHELL_SHEBANG.match(read(ref, path))))
+    return path.endswith(SOURCE_SUFFIXES) or (Path(path).suffix == "" and bool(SHELL_SHEBANG.match(start(ref, path))))
+
+
+def start(ref: str | None, path: str) -> str:
+    """The first bytes of `path`, enough for a shebang: a large working-tree file is not read whole."""
+    if ref is not None or Path(path).is_symlink():
+        return read(ref, path)[:256]
+    try:
+        with Path(path).open("rb") as file:
+            return file.read(256).decode(errors="surrogateescape")
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return ""
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 def until(text: str) -> datetime.date | None:
@@ -231,7 +248,7 @@ def diff_args(base: str, head: str | None) -> list[str]:
 
 def differences(base: str, head: str | None) -> dict[str, str]:
     """Each path that differs between base and head (the working tree when None), with its status letter."""
-    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", "--ignore-submodules=none",
+    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", "--ignore-submodules=untracked",
                  *diff_args(base, head)).split("\0")[:-1]
     found = dict(zip(fields[1::2], fields[::2], strict=True))
     for path in [path for path, status in found.items() if status == "D"] if head is None else []:
@@ -356,7 +373,7 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
-    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff",
+    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=untracked", "--submodule=short", "--no-ext-diff",
             "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", *diff_args(base, head))
     # a deleted script is judged at base, so a rename keeps both of its ends in the same diff
     moved = differences(base, head)

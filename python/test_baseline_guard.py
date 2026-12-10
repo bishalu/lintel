@@ -15,7 +15,8 @@ FAILING_GIT = """#!/bin/sh
 n=$(( $(cat "$GIT_CALLS") + 1 ))
 echo "$n" > "$GIT_CALLS"
 if [ "$n" = "$GIT_FAIL_AT" ] && [ "$GIT_FAIL_STATUS" = 0 ]; then  # git's answer, with an error it reports and exits 0
-  {git} "$@"; echo "error: injected failure" >&2; exit 0
+  word=error; [ "${{LC_ALL:-}}" = C ] || word="${{GIT_ERROR_WORD:-error}}"  # gettext translates it, but not under C
+  {git} "$@"; echo "$word: injected failure" >&2; exit 0
 fi
 if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit "$GIT_FAIL_STATUS"; fi
 for arg in "$@"; do [ "$arg" = "${{GIT_SILENT:-}}" ] && exit 0; done  # this subcommand succeeds, printing nothing
@@ -842,6 +843,24 @@ class BaselineGuard(unittest.TestCase):
         git(self.dir, "reset", "-q")
         (self.dir / "a.py").unlink()
         (self.dir / "a.py").mkdir()
+        self.assertPasses(self.guard())
+
+
+    def test_an_error_git_reports_in_another_language_fails_closed(self):
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        _, calls = self.guard_with_git_failing_at(0)
+        for call in range(1, calls + 1):
+            with self.subTest(call=call):
+                result, _ = self.guard_with_git_failing_at(call, status=0, GIT_ERROR_WORD="Fehler", LANGUAGE="de")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+
+    def test_an_untracked_file_inside_the_lintel_submodule_is_not_a_pin_change(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        self.commit("pin lintel")
+        (self.dir / ".lint-config" / "scratch.txt").write_text("x\n")
         self.assertPasses(self.guard())
 
 
