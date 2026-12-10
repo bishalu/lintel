@@ -834,5 +834,16 @@ class BaselineGuard(unittest.TestCase):
         self.assertIn("`# noqa` lacks", result.stdout)
 
 
+    def test_untracking_a_file_that_stays_on_disk_is_a_deletion(self):
+        self.write("a.py", "import os  # noqa: F401\n")
+        self.commit("a file")
+        git(self.dir, "rm", "-q", "--cached", "a.py")
+        self.assertPasses(self.guard())
+        git(self.dir, "reset", "-q")
+        (self.dir / "a.py").unlink()
+        (self.dir / "a.py").mkdir()
+        self.assertPasses(self.guard())
+
+
 if __name__ == "__main__":
     unittest.main()

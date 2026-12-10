@@ -235,13 +235,12 @@ def differences(base: str, head: str | None) -> dict[str, str]:
                  *diff_args(base, head)).split("\0")[:-1]
     found = dict(zip(fields[1::2], fields[::2], strict=True))
     for path in [path for path, status in found.items() if status == "D"] if head is None else []:
-        try:  # git reports a file it cannot stat as deleted
+        try:  # git reports a file it cannot stat as deleted; one still there was untracked, a real deletion
             os.lstat(path)
         except (FileNotFoundError, NotADirectoryError):
-            continue
+            pass
         except OSError as error:
             raise GuardError(f"cannot read {path}: {error}") from error
-        raise GuardError(f"git reports {path} as deleted, but it is there")
     return found
 
 
