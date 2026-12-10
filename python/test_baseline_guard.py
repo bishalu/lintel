@@ -14,7 +14,11 @@ Z40 = "0" * 40
 FAILING_GIT = """#!/bin/sh
 n=$(( $(cat "$GIT_CALLS") + 1 ))
 echo "$n" > "$GIT_CALLS"
+if [ "$n" = "$GIT_FAIL_AT" ] && [ "$GIT_FAIL_STATUS" = 0 ]; then  # git's answer, with an error it reports and exits 0
+  {git} "$@"; echo "error: injected failure" >&2; exit 0
+fi
 if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit "$GIT_FAIL_STATUS"; fi
+for arg in "$@"; do [ "$arg" = "${{GIT_SILENT:-}}" ] && exit 0; done  # this subcommand succeeds, printing nothing
 exec {git} "$@"
 """
 
@@ -504,7 +508,7 @@ class BaselineGuard(unittest.TestCase):
     def assertEveryGitFailureFailsClosed(self, *args, cwd=None, **env):
         result, calls = self.guard_with_git_failing_at(0, *args, cwd=cwd, **env)
         self.assertGreater(calls, 3, result.stdout + result.stderr)
-        for call, status in ((call, status) for call in range(1, calls + 1) for status in (128, 1)):
+        for call, status in ((call, status) for call in range(1, calls + 1) for status in (128, 1, 0)):
             with self.subTest(args=args, call=call, status=status):
                 result, _ = self.guard_with_git_failing_at(call, *args, cwd=cwd, status=status, **env)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -526,8 +530,36 @@ class BaselineGuard(unittest.TestCase):
         self.assertFails(self.guard(), "app.py: `# noqa: F401`")
         self.assertEveryGitFailureFailsClosed()
         self.assertEveryGitFailureFailsClosed("--base", "HEAD", "--head", self.snapshot())
+        result, _ = self.guard_with_git_failing_at(0, GIT_SILENT="merge-tree")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("`git merge-tree` printed no merged tree", result.stdout)
         head = self.commit("merge stale, taking back its noqa")
         self.assertEveryGitFailureFailsClosed("--pre-push", PRE_COMMIT_FROM_REF=main, PRE_COMMIT_TO_REF=head)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_a_working_tree_file_or_merge_head_that_cannot_be_read_fails_closed(self):
+        self.write("deploy", "#!/bin/bash\necho hi\n")
+        self.commit("a script")
+        self.unreadable("deploy")
+        try:
+            result = self.guard()
+        finally:
+            (self.dir / "deploy").chmod(0o644)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cannot read deploy", result.stdout)
+        self.write("pkg/a.py", "x = 1\n")
+        self.commit("a package")
+        (self.dir / "pkg").chmod(0o600)
+        try:
+            result = self.guard()
+        finally:
+            (self.dir / "pkg").chmod(0o755)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cannot read pkg/a.py", result.stdout)
+        (self.dir / ".git" / "MERGE_HEAD").mkdir()
+        result = self.guard()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("MERGE_HEAD", result.stdout)
 
     def test_every_git_failure_in_a_plain_commit_fails_closed(self):
         self.write("tsconfig.json", {"compilerOptions": {"strict": True}})
@@ -664,18 +696,27 @@ class BaselineGuard(unittest.TestCase):
         self.write("app.js", "var a = 1;\r// eslint-disable-next-line no-console\nconsole.log(a);\n")
         self.assertFails(self.guard(), "app.js: `eslint-disable-next-line no-console` lacks")
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def unreadable(self, name):
+        """Make a committed file unreadable, its index entry old enough that git diff trusts it without reading it."""
+        git(self.dir, "config", "core.trustctime", "false")
+        git(self.dir, "config", "core.checkStat", "minimal")
+        before = (self.dir / name).stat().st_mtime - 60
+        os.utime(self.dir / name, (before, before))
+        git(self.dir, "update-index", "--refresh")
+        (self.dir / name).chmod(0)
+
     def test_a_file_git_grep_cannot_read_fails_closed(self):
         self.write("a.py", f"import os  # noqa: F401  reason=x; {FUTURE}\n")
         self.write("b.py", f"import os  # noqa: F401  reason=x; {PAST}\n")
         self.commit("suppressions")
-        git(self.dir, "config", "core.trustctime", "false")
-        git(self.dir, "config", "core.checkStat", "minimal")
-        (self.dir / "b.py").chmod(0)
+        self.unreadable("b.py")
         try:
             result = self.guard(LINTEL_OWNER="1")
         finally:
             (self.dir / "b.py").chmod(0o644)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("`git grep", result.stdout)
         self.assertIn("b.py", result.stdout)
 
     def test_paths_git_quotes_are_judged(self):
@@ -712,7 +753,7 @@ class BaselineGuard(unittest.TestCase):
         head = self.commit("sneak")
         result = self.guard("--pre-push", PRE_COMMIT_FROM_REF="1" * 40, PRE_COMMIT_TO_REF=head)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("git fetch", result.stdout)
+        self.assertIn(f"the remote's tip {'1' * 40} is not in this clone: run `git fetch`", result.stdout)
 
     def test_a_submodule_bump_is_judged_in_range_mode(self):
         rules = new_repo()

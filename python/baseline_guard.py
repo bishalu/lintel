@@ -91,7 +91,9 @@ def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProce
     # surrogateescape keeps bytes that are not UTF-8, so a path that holds them still names its file.
     run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="surrogateescape"),
                                       raw.stderr.decode(errors="surrogateescape"))
-    if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()):
+    # git grep reports a file it cannot read with an `error:` line and still exits 0, so such a line always fails
+    reported = any(line.startswith(("error:", "fatal:")) for line in run.stderr.splitlines())
+    if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()) or reported:
         raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
                          f"{run.stderr.strip() or 'git printed no message'}")
     return run
@@ -231,7 +233,16 @@ def differences(base: str, head: str | None) -> dict[str, str]:
     """Each path that differs between base and head (the working tree when None), with its status letter."""
     fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", "--ignore-submodules=none",
                  *diff_args(base, head)).split("\0")[:-1]
-    return dict(zip(fields[1::2], fields[::2], strict=True))
+    found = dict(zip(fields[1::2], fields[::2], strict=True))
+    for path in [path for path, status in found.items() if status == "D"] if head is None else []:
+        try:  # git reports a file it cannot stat as deleted
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            raise GuardError(f"cannot read {path}: {error}") from error
+        raise GuardError(f"git reports {path} as deleted, but it is there")
+    return found
 
 
 def scripts(ref: str | None, paths: Iterable[str]) -> list[str]:

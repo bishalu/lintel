@@ -3,12 +3,14 @@
 ## 0.2.3 - 2026-12-10
 
 - `baseline_guard.py` fails closed on any git error. Before, a failing git command was read as empty output, so a
-  failed merge-base made a merge look like unrelated history, a failed diff or grep looked like no change, and a
-  push whose remote tip was not in the clone checked no commits. Each passed. Now the guard prints the failing
-  command and exits 2 ([Git errors](python/README.md#git-errors)). A push whose remote tip is missing says to run
-  `git fetch`. A quiet non-zero answer (merge-base, grep, rev-parse) counts only when git printed no error with it.
-  A merge with no merge base in a shallow clone fails closed and says to run `git fetch --unshallow`, instead of
-  being judged as unrelated history. Judging a merge needs git 2.38 or later, and the error says so.
+  failed merge-base made a merge look like unrelated history, a failed diff or grep looked like no change, and a push
+  whose remote tip was not in the clone checked no commits. Each passed. Now the guard prints the failing command and
+  exits 2 ([Git errors](python/README.md#git-errors)). A push whose remote tip is missing says to run `git fetch`. A
+  quiet non-zero answer (merge-base, grep, rev-parse) counts only when git printed no error with it, and an `error:`
+  line fails the guard even at exit 0 (`git grep` reports a file it cannot read that way; `git diff` reports one it
+  cannot stat as deleted, which is checked too). A merge with no merge base in a shallow clone fails closed and says
+  to run `git fetch --unshallow`, instead of being judged as unrelated history. Judging a merge needs git 2.38 or
+  later, and the error says so.
 - The guard no longer misses a change git hides or decorates. Source files (scripts without a suffix too) are diffed
   and searched as text whatever `.gitattributes` says, so a `-diff` or `binary` attribute hides neither a new nor an
   expired suppression (other files, such as large binaries, are not read as text). Diffs ignore textconv drivers, and
