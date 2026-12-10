@@ -9,13 +9,14 @@
   `git fetch`. A quiet non-zero answer (merge-base, grep, rev-parse) counts only when git printed no error with it.
   A merge with no merge base in a shallow clone fails closed and says to run `git fetch --unshallow`, instead of
   being judged as unrelated history. Judging a merge needs git 2.38 or later, and the error says so.
-- The guard no longer misses a change git hides or decorates. Source files are diffed and searched as text whatever
-  `.gitattributes` says, so a `-diff` or `binary` attribute hides neither a new nor an expired suppression (other
-  files, such as large binaries, are not read as text). Diffs ignore textconv drivers. Paths git quotes or ends with a
-  tab (a space, tab, quote or backslash in the name) are read correctly. `color.*` set to `always` and pathspec
-  environment variables no longer change what git prints. The diff is read hunk by hunk and split only on newlines, so
-  a line of content cannot pose as a header or split into two. The empty tree comes from the repository's own hash, so
-  SHA-256 repositories work.
+- The guard no longer misses a change git hides or decorates. Source files (scripts without a suffix too) are diffed
+  and searched as text whatever `.gitattributes` says, so a `-diff` or `binary` attribute hides neither a new nor an
+  expired suppression (other files, such as large binaries, are not read as text). Diffs ignore textconv drivers.
+  Paths git quotes or ends with a tab (a space, tab, quote or backslash in the name) are read correctly. `color.*` set
+  to `always` and pathspec environment variables no longer change what git prints. The diff is read hunk by hunk,
+  counting each side's lines (so context lines git adds are handled), and split only on newlines, so a line of content
+  cannot pose as a header or split into two. Conflicted merge paths are read NUL-separated, so a quoted name is still
+  judged. The empty tree comes from the repository's own hash, so SHA-256 repositories work.
 - Docs links in rules and Ruff messages point at v0.2.3.
 
 ## 0.2.2

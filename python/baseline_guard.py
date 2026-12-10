@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TypeVar, cast
 
@@ -56,7 +57,6 @@ SOURCE_SUFFIXES = (".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", 
 # Source files are read as text whatever .gitattributes says, so a `-diff` or `binary` attribute cannot hide a
 # suppression; everything else as git shows it, so large binaries are not diffed or searched as text.
 AS_TEXT = tuple(f"*{suffix}" for suffix in SOURCE_SUFFIXES)
-OTHERS = (".", *(f":(exclude){glob}" for glob in AS_TEXT))
 PATHSPEC_MODES = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 SHELL_SHEBANG = re.compile(r"#!.*\b(?:ba|da|k|z)?sh\b")
 SUPPRESSION = re.compile(r"#\s*(?:(?:ruff|flake8):\s*)?(?i:noqa)\b|#\s*ruff:\s*(?:ignore|disable)\b|#\s*type:\s*ignore"
@@ -226,6 +226,14 @@ def differences(base: str, head: str | None) -> dict[str, str]:
     return dict(zip(fields[1::2], fields[::2], strict=True))
 
 
+def pathspecs(head: str | None, paths: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Pathspecs for the source files among paths, to read as text, and for everything else. A script without a
+    suffix is a source file by its shebang, so it is named one by one."""
+    scripts = [path for path in paths if Path(path).suffix == "" and is_source(head, path)]
+    return ([*AS_TEXT, *(f":(literal){path}" for path in scripts)],
+            [".", *(f":(exclude){glob}" for glob in AS_TEXT), *(f":(exclude,literal){path}" for path in scripts)])
+
+
 def unquote(path: str) -> str:
     """A path as a diff header prints it: in double quotes with backslash escapes when it holds a special character."""
     return codecs.escape_decode(path[1:-1].encode())[0].decode(errors="replace") if path.startswith('"') else path
@@ -268,8 +276,8 @@ class Parents:
         self.moved = [differences(self.merge_base, base) for base in bases]
         if len(bases) == 2 and self.merge_base != empty_tree():
             try:  # exit 1: conflicts, listed after the merged tree
-                tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", *bases,
-                                        ok=(0, 1)).split("\n") or [""]
+                tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", *bases,
+                                        ok=(0, 1)).split("\0")
             except GuardError as error:
                 raise GuardError(f"{error} (judging a merge needs git 2.38 or later)") from error
             if not tree:
@@ -328,16 +336,19 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     removed: dict[str, Counter[str]] = {}
     diff = ("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
             "--dst-prefix=b/", *diff_args(base, head))
-    path, pending = None, 0  # pending: the hunk's -/+ lines still to read, so a line of content is never a header
-    for line in (git(*diff, "--text", "--", *AS_TEXT) + git(*diff, "--", *OTHERS)).split("\n"):
-        if pending:
+    text, others = pathspecs(head, [path for path, status in differences(base, head).items() if status != "D"])
+    # old, new: the hunk's lines still to read on each side (git may add context lines), so content is never a header
+    path, old, new = None, 0, 0
+    for line in (git(*diff, "--text", "--", *text) + git(*diff, "--", *others)).split("\n"):
+        if old or new:
             if line.startswith("\\"):  # "\ No newline at end of file"
                 continue
-            pending -= 1
+            old -= line[:1] in " -"
+            new -= line[:1] in " +"
             if path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
                 (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
         elif hunk := HUNK.match(line):
-            pending = sum(1 if count is None else int(count) for count in hunk.groups())
+            old, new = (1 if count is None else int(count) for count in hunk.groups())
         elif line.startswith("+++ "):
             name = unquote(line[4:].removesuffix("\t"))  # git ends a header path holding a space with a tab
             path = name[2:] if name.startswith("b/") and is_source(head, name[2:]) else None
@@ -372,8 +383,10 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
     pattern, tree = ("-n", "--null", "--no-color", "-E", "-e", "until=[0-9]{4}-"), [head] if head else []
-    found = (git("grep", "--text", *pattern, *tree, "--", *AS_TEXT, ok=(0, 1))  # exit 1: no match
-             + git("grep", "-I", *pattern, *tree, "--", *OTHERS, ok=(0, 1)))
+    tracked = blobs(head) if head else git("ls-files", "-z").split("\0")[:-1]
+    text, others = pathspecs(head, tracked)
+    found = (git("grep", "--text", *pattern, *tree, "--", *text, ok=(0, 1))  # exit 1: no match
+             + git("grep", "-I", *pattern, *tree, "--", *others, ok=(0, 1)))
     for line in filter(None, found.split("\n")):
         path, number, text = line.split("\0", 2)
         path = path.removeprefix(f"{head}:")

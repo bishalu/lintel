@@ -609,6 +609,49 @@ class BaselineGuard(unittest.TestCase):
         self.assertFails(self.guard("--pre-push", cwd=repo, PRE_COMMIT_FROM_REF="0" * 64, PRE_COMMIT_TO_REF=head),
                          "app.py: `# noqa: F401` lacks")
 
+    def test_context_lines_git_adds_cannot_hide_the_next_files_suppression(self):
+        self.write("a.py", "".join(f"v{n} = {n}\n" for n in range(20)))
+        self.write("b.py", "x = 1\n")
+        self.commit("two files")
+        self.write("a.py", "".join(f"v{n} = {n + (n in (2, 8))}\n" for n in range(20)))
+        self.write("b.py", "x = 1\nimport os  # noqa: F401\n")
+        git(self.dir, "config", "diff.interHunkContext", "10")
+        self.assertFails(self.guard(), "b.py: `# noqa: F401` lacks")
+        git(self.dir, "config", "--unset", "diff.interHunkContext")
+        self.assertFails(self.guard(GIT_DIFF_OPTS="-u3"), "b.py: `# noqa: F401` lacks")
+
+    def test_a_diff_attribute_cannot_hide_a_suppression_in_a_script_without_a_suffix(self):
+        self.write(".gitattributes", "scripts/deploy -diff\n")
+        self.write("scripts/deploy", "#!/bin/bash\necho hi\n")
+        self.commit("a script")
+        self.write("scripts/deploy", "#!/bin/bash\necho hi  # ast-grep-ignore\n")
+        self.assertFails(self.guard(), "scripts/deploy: `ast-grep-ignore` lacks")
+        self.write("scripts/deploy", f"#!/bin/bash\necho hi  # ast-grep-ignore reason=x; {PAST}\n")
+        head = self.commit("it expires")
+        self.assertFails(self.guard("--base", head, "--head", head), "scripts/deploy:2: expired")
+
+    def test_a_conflicted_gate_file_with_a_quoted_name_is_judged_as_committed(self):
+        for name in ("web/ruff.toml", 'we"b/ruff.toml'):
+            git(self.dir, "checkout", "-q", "main")
+            self.write(name, "line-length = 100\n")
+            start = self.commit(f"{name} gate file")
+            git(self.dir, "checkout", "-q", "-b", f"side-{len(name)}")
+            self.write(name, "line-length = 110\n")
+            side = self.commit("side")
+            git(self.dir, "checkout", "-q", "-b", f"feature-{len(name)}", start)
+            self.write(name, "line-length = 120\n")
+            feature = self.commit("feature")
+            for ref, sha in (("side", side), ("feature", feature)):
+                git(self.dir, "update-ref", f"refs/remotes/origin/{ref}-{len(name)}", sha)
+            subprocess.run(["git", "merge", "-q", "--no-ff", side], cwd=self.dir, capture_output=True, check=False)
+            tree = subprocess.run(["git", "merge-tree", "--write-tree", feature, side], cwd=self.dir,
+                                  capture_output=True, text=True, check=False).stdout.split("\n")[0]
+            (self.dir / name).write_bytes(subprocess.run(["git", "cat-file", "blob", f"{tree}:{name}"], cwd=self.dir,
+                                                         capture_output=True, check=True).stdout)
+            head = self.commit("merge, keeping merge-tree's conflicted version")
+            self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head),
+                             f"{name}: changed")
+
     def test_paths_git_quotes_are_judged(self):
         self.write("we\tird.py", "y = 1\n")
         self.write("a b.py", "y = 1\n")
