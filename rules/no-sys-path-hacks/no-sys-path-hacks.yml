@@ -5,7 +5,7 @@ message: >-
   PYTHONPATH set by hand, so the code only runs from this launcher. Install the project as a package
   (uv sync or uv pip install -e .) and run it with uv run python -m pkg.module.
 note: Delete the PYTHONPATH assignment and launch with uv run python -m pkg.module.
-url: https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-sys-path-hacks/README.md
+url: https://github.com/bishalu/lintel/blob/v0.2.3/rules/no-sys-path-hacks/README.md
 rule:
   any:
     - kind: variable_assignment

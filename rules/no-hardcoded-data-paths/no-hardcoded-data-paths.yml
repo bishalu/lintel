@@ -5,7 +5,7 @@ message: >-
   Machine-specific path: it only works on one disk layout. Join it onto a validated setting instead,
   e.g. settings.data_root / "catalog.json".
 note: Declare the root once in settings.py (pydantic-settings); that file is exempt.
-url: https://github.com/bishalu/lintel/blob/v0.2.2/rules/no-hardcoded-data-paths/README.md
+url: https://github.com/bishalu/lintel/blob/v0.2.3/rules/no-hardcoded-data-paths/README.md
 ignores:
   - "**/settings.py"
 rule:

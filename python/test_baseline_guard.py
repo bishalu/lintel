@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,17 @@ GUARD = Path(__file__).with_name("baseline_guard.py")
 FUTURE = "until=2999-01-01"
 PAST = "until=2000-01-01"
 Z40 = "0" * 40
+FAILING_GIT = """#!/bin/sh
+n=$(( $(cat "$GIT_CALLS") + 1 ))
+echo "$n" > "$GIT_CALLS"
+if [ "$n" = "$GIT_FAIL_AT" ] && [ "$GIT_FAIL_STATUS" = 0 ]; then  # git's answer, with an error it reports and exits 0
+  word=error; [ "${{LC_ALL:-}}" = C ] || word="${{GIT_ERROR_WORD:-error}}"  # gettext translates it, but not under C
+  {git} "$@"; echo "$word: injected failure" >&2; exit 0
+fi
+if [ "$n" = "$GIT_FAIL_AT" ]; then echo "fatal: injected failure" >&2; exit "$GIT_FAIL_STATUS"; fi
+for arg in "$@"; do [ "$arg" = "${{GIT_SILENT:-}}" ] && exit 0; done  # this subcommand succeeds, printing nothing
+exec {git} "$@"
+"""
 
 
 def git(cwd, *args):
@@ -480,6 +492,376 @@ class BaselineGuard(unittest.TestCase):
         result = self.guard()
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn("MERGE_HEAD names an unknown commit", result.stdout)
+
+    # git errors: the guard cannot judge a change it cannot read, so every git failure stops it (exit 2)
+
+    def guard_with_git_failing_at(self, call, *args, cwd=None, status=128, **env):
+        """The guard, with its call-th git invocation failing with `status` and an error message (0: none fails); also
+        returns how many git calls it made. Status 1 with a message is an error too, not "no match" or "no such ref"."""
+        bin_dir = Path(tempfile.mkdtemp())
+        (bin_dir / "git").write_text(FAILING_GIT.format(git=shutil.which("git")))
+        (bin_dir / "git").chmod(0o755)
+        (bin_dir / "calls").write_text("0\n")
+        result = self.guard(*args, cwd=cwd, PATH=f"{bin_dir}:{os.environ['PATH']}", GIT_CALLS=str(bin_dir / "calls"),
+                            GIT_FAIL_AT=str(call), GIT_FAIL_STATUS=str(status), **env)
+        return result, int((bin_dir / "calls").read_text())
+
+    def assertEveryGitFailureFailsClosed(self, *args, cwd=None, **env):
+        result, calls = self.guard_with_git_failing_at(0, *args, cwd=cwd, **env)
+        self.assertGreater(calls, 3, result.stdout + result.stderr)
+        for call, status in ((call, status) for call in range(1, calls + 1) for status in (128, 1, 0)):
+            with self.subTest(args=args, call=call, status=status):
+                result, _ = self.guard_with_git_failing_at(call, *args, cwd=cwd, status=status, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("injected failure", result.stdout)
+                self.assertIn("fails closed", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_git_error_in_merge_judging_fails_closed(self):
+        self.branch_then_advance_main()
+        git(self.dir, "checkout", "-q", "-b", "stale", "main~1")
+        self.write("stale.py", "z = 1\n")
+        self.commit("a branch from before main's owner-approved changes")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("app.py", "x = 1\n")
+        main = self.commit("owner drops the noqa")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", main)
+        git(self.dir, "merge", "-q", "--no-commit", "--no-ff", "stale")
+        git(self.dir, "checkout", "main~1", "--", "app.py")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401`")
+        self.assertEveryGitFailureFailsClosed()
+        self.assertEveryGitFailureFailsClosed("--base", "HEAD", "--head", self.snapshot())
+        result, _ = self.guard_with_git_failing_at(0, GIT_SILENT="merge-tree")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("`git merge-tree` printed no merged tree", result.stdout)
+        head = self.commit("merge stale, taking back its noqa")
+        self.assertEveryGitFailureFailsClosed("--pre-push", PRE_COMMIT_FROM_REF=main, PRE_COMMIT_TO_REF=head)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_a_working_tree_file_or_merge_head_that_cannot_be_read_fails_closed(self):
+        self.write("deploy", "#!/bin/bash\necho hi\n")
+        self.commit("a script")
+        self.unreadable("deploy")
+        try:
+            result = self.guard()
+        finally:
+            (self.dir / "deploy").chmod(0o644)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cannot read deploy", result.stdout)
+        self.write("pkg/a.py", "x = 1\n")
+        self.commit("a package")
+        (self.dir / "pkg").chmod(0o600)
+        try:
+            result = self.guard()
+        finally:
+            (self.dir / "pkg").chmod(0o755)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cannot read pkg/a.py", result.stdout)
+        (self.dir / ".git" / "MERGE_HEAD").mkdir()
+        result = self.guard()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("MERGE_HEAD", result.stdout)
+
+    def test_every_git_failure_in_a_plain_commit_fails_closed(self):
+        self.write("tsconfig.json", {"compilerOptions": {"strict": True}})
+        self.commit("tsconfig")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.write("tsconfig.json", {"compilerOptions": {"strict": False}})
+        self.assertEveryGitFailureFailsClosed()
+        self.assertEveryGitFailureFailsClosed(LINTEL_OWNER="1")
+
+    def test_every_git_failure_in_a_repo_without_commits_fails_closed(self):
+        fresh = new_repo()
+        (fresh / "app.py").write_text("import os  # noqa: F401\n")
+        self.assertPasses(self.guard(cwd=fresh))
+        self.assertEveryGitFailureFailsClosed(cwd=fresh)
+
+    def test_a_merge_with_no_merge_base_in_a_shallow_clone_fails_closed(self):
+        git(self.dir, "checkout", "-q", "-b", "stale")
+        self.write("stale.py", "z = 1\n")
+        self.commit("stale")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401  reason=x; " + FUTURE + "\n")
+        self.commit("owner-approved noqa")
+        for n in range(3):
+            self.write("more.py", f"m = {n}\n")
+            self.commit(f"more {n}")
+        shallow = Path(tempfile.mkdtemp()) / "shallow"
+        git(self.dir.parent, "clone", "-q", "--depth", "2", "--no-single-branch", f"file://{self.dir}", str(shallow))
+        git(shallow, "config", "user.email", "t@t")
+        git(shallow, "config", "user.name", "t")
+        self.assertEqual(git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", "--allow-unrelated-histories", "origin/stale"],
+                       cwd=shallow, capture_output=True, text=True)
+        self.assertTrue((shallow / ".git" / "MERGE_HEAD").exists())
+        result = self.guard(cwd=shallow)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("git fetch --unshallow", result.stdout)
+
+    def test_a_diff_attribute_cannot_hide_a_suppression(self):
+        self.write(".gitattributes", "*.py -diff\n*.min.js -diff\n")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        self.write("web/app.min.js", "var a=1;\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+        self.write("app.py", "x = 1\n")
+        self.commit("the attributes")
+        self.write("web/app.min.js", "var a=2;\n")
+        self.assertPasses(self.guard())
+        self.write("web/app.min.js", "var a=2; // eslint-disable-line\n")
+        self.assertFails(self.guard(), "web/app.min.js: `eslint-disable-line` lacks")
+        self.write("web/app.min.js", "var a=2;\n")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.commit("an approved suppression")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.assertFails(self.guard(LINTEL_OWNER="1"), "app.py:2: expired")
+        head = self.commit("it expires")
+        self.assertFails(self.guard("--base", head, "--head", head), "app.py:2: expired")
+
+    def test_a_textconv_driver_cannot_hide_a_suppression(self):
+        self.write(".gitattributes", "*.py diff=strip\n")
+        self.commit("attribute")
+        git(self.dir, "config", "diff.strip.textconv", "sed s/noqa//")
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
+    def test_lines_that_look_like_diff_headers_or_line_breaks_cannot_hide_a_suppression(self):
+        self.write("app.py", "x = 1\n++ b/notes.md\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+        self.write("app.py", "x = 1\ny = 2  \u2028# noqa: E501\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: E501` lacks")
+
+    def test_a_sha256_repo_judges_root_commits_and_unrelated_merges(self):
+        repo = Path(tempfile.mkdtemp())
+        git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        (repo / "app.py").write_text("import os  # noqa: F401\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--no-verify", "-m", "root")
+        head = git(repo, "rev-parse", "HEAD")
+        self.assertFails(self.guard("--pre-push", cwd=repo, PRE_COMMIT_FROM_REF="0" * 64, PRE_COMMIT_TO_REF=head),
+                         "app.py: `# noqa: F401` lacks")
+
+    def test_context_lines_git_adds_cannot_hide_the_next_files_suppression(self):
+        self.write("a.py", "".join(f"v{n} = {n}\n" for n in range(20)))
+        self.write("b.py", "x = 1\n")
+        self.commit("two files")
+        self.write("a.py", "".join(f"v{n} = {n + (n in (2, 8))}\n" for n in range(20)))
+        self.write("b.py", "x = 1\nimport os  # noqa: F401\n")
+        git(self.dir, "config", "diff.interHunkContext", "10")
+        self.assertFails(self.guard(), "b.py: `# noqa: F401` lacks")
+        git(self.dir, "config", "--unset", "diff.interHunkContext")
+        self.assertFails(self.guard(GIT_DIFF_OPTS="-u3"), "b.py: `# noqa: F401` lacks")
+
+    def test_a_diff_attribute_cannot_hide_a_suppression_in_a_script_without_a_suffix(self):
+        self.write(".gitattributes", "scripts/deploy -diff\n")
+        self.write("scripts/deploy", "#!/bin/bash\necho hi\n")
+        self.commit("a script")
+        self.write("scripts/deploy", "#!/bin/bash\necho hi  # ast-grep-ignore\n")
+        self.assertFails(self.guard(), "scripts/deploy: `ast-grep-ignore` lacks")
+        self.write("scripts/deploy", f"#!/bin/bash\necho hi  # ast-grep-ignore reason=x; {PAST}\n")
+        head = self.commit("it expires")
+        self.assertFails(self.guard("--base", head, "--head", head), "scripts/deploy:2: expired")
+
+    def test_a_conflicted_gate_file_with_a_quoted_name_is_judged_as_committed(self):
+        for name in ("web/ruff.toml", 'we"b/ruff.toml'):
+            git(self.dir, "checkout", "-q", "main")
+            self.write(name, "line-length = 100\n")
+            start = self.commit(f"{name} gate file")
+            git(self.dir, "checkout", "-q", "-b", f"side-{len(name)}")
+            self.write(name, "line-length = 110\n")
+            side = self.commit("side")
+            git(self.dir, "checkout", "-q", "-b", f"feature-{len(name)}", start)
+            self.write(name, "line-length = 120\n")
+            feature = self.commit("feature")
+            for ref, sha in (("side", side), ("feature", feature)):
+                git(self.dir, "update-ref", f"refs/remotes/origin/{ref}-{len(name)}", sha)
+            subprocess.run(["git", "merge", "-q", "--no-ff", side], cwd=self.dir, capture_output=True, check=False)
+            tree = subprocess.run(["git", "merge-tree", "--write-tree", feature, side], cwd=self.dir,
+                                  capture_output=True, text=True, check=False).stdout.split("\n")[0]
+            (self.dir / name).write_bytes(subprocess.run(["git", "cat-file", "blob", f"{tree}:{name}"], cwd=self.dir,
+                                                         capture_output=True, check=True).stdout)
+            head = self.commit("merge, keeping merge-tree's conflicted version")
+            self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head),
+                             f"{name}: changed")
+
+    def test_renaming_a_script_without_a_suffix_keeps_its_judged_suppressions(self):
+        self.write("deploy", "#!/bin/bash\necho hi  # ast-grep-ignore\n")
+        base = self.commit("a suppression from before lintel")
+        (self.dir / "deploy").rename(self.dir / "deploy.sh")
+        self.assertPasses(self.guard("--base", base, "--head", self.commit("rename")))
+
+    def test_a_carriage_return_cannot_split_a_suppression_off_its_line(self):
+        self.write("app.js", "var a = 1;\n")
+        self.commit("js")
+        self.write("app.js", "var a = 1;\r// eslint-disable-next-line no-console\nconsole.log(a);\n")
+        self.assertFails(self.guard(), "app.js: `eslint-disable-next-line no-console` lacks")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def unreadable(self, name):
+        """Make a committed file unreadable, its index entry old enough that git diff trusts it without reading it."""
+        git(self.dir, "config", "core.trustctime", "false")
+        git(self.dir, "config", "core.checkStat", "minimal")
+        before = (self.dir / name).stat().st_mtime - 60
+        os.utime(self.dir / name, (before, before))
+        git(self.dir, "update-index", "--refresh")
+        (self.dir / name).chmod(0)
+
+    def test_a_file_git_grep_cannot_read_fails_closed(self):
+        self.write("a.py", f"import os  # noqa: F401  reason=x; {FUTURE}\n")
+        self.write("b.py", f"import os  # noqa: F401  reason=x; {PAST}\n")
+        self.commit("suppressions")
+        self.unreadable("b.py")
+        try:
+            result = self.guard(LINTEL_OWNER="1")
+        finally:
+            (self.dir / "b.py").chmod(0o644)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("`git grep", result.stdout)
+        self.assertIn("b.py", result.stdout)
+
+    def test_paths_git_quotes_are_judged(self):
+        self.write("we\tird.py", "y = 1\n")
+        self.write("a b.py", "y = 1\n")
+        self.write("c d\\e.py", "y = 1\n")
+        self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 1}}})
+        base = self.commit("odd names")
+        self.write("we\tird.py", "y = 1\nimport os  # noqa: F401\n")
+        self.write("a b.py", "y = 1\nimport os  # noqa: E401\n")
+        self.write("c d\\e.py", "y = 1\nimport os  # noqa: E402\n")
+        self.write('we"b/eslint-suppressions.json', {"a.ts": {"no-empty": {"count": 5}}})
+        self.write("svc\tb/ruff.toml", "x = 1\n")
+        result = self.guard()
+        self.assertFails(result, "we\tird.py: `# noqa: F401` lacks", "a b.py: `# noqa: E401` lacks",
+                         "c d\\e.py: `# noqa: E402` lacks", 'we"b/eslint-suppressions.json: a.ts [no-empty] 1 -> 5',
+                         "svc\tb/ruff.toml: changed")
+        head = self.commit("odd names, worse")
+        self.assertFails(self.guard("--base", base, "--head", head), "we\tird.py", 'we"b/eslint-suppressions.json')
+        self.write("we\tird.py", f"y = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.assertFails(self.guard(LINTEL_OWNER="1"), "we\tird.py:2: expired")
+
+    def test_color_config_cannot_hide_an_expired_suppression(self):
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\n")
+        self.commit("expired")
+        for key in ("color.ui", "color.grep", "color.diff"):
+            git(self.dir, "config", key, "always")
+        self.assertFails(self.guard(), "app.py:2: expired")
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {PAST}\nimport sys  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
+    def test_a_push_whose_remote_tip_is_not_in_the_clone_fails_closed_and_says_to_fetch(self):
+        self.write("app.py", "x = 1\nimport os  # noqa: F401\n")
+        head = self.commit("sneak")
+        result = self.guard("--pre-push", PRE_COMMIT_FROM_REF="1" * 40, PRE_COMMIT_TO_REF=head)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(f"the remote's tip {'1' * 40} is not in this clone: run `git fetch`", result.stdout)
+
+    def test_a_submodule_bump_is_judged_in_range_mode(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        git(self.dir / ".lint-config", "checkout", "-q", "HEAD~1")
+        head = self.commit("move the pin")
+        self.assertFails(self.guard("--base", base, "--head", head), ".lint-config: changed", "LINTEL_OWNER=1")
+        self.assertPasses(self.guard("--pre-push", PRE_COMMIT_FROM_REF=base, PRE_COMMIT_TO_REF=head,
+                                     LINTEL_OWNER="1"), "allowed: .lint-config")
+
+
+    def test_submodule_settings_cannot_hide_a_bump_or_search_the_submodule(self):
+        rules = new_repo()
+        (rules / "fixture.py").write_text(f"import os  # noqa: F401  reason=x; {PAST}\n")
+        git(rules, "add", "-A")
+        git(rules, "commit", "-q", "-m", "v1")
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        git(self.dir, "config", "diff.ignoreSubmodules", "all")
+        git(self.dir, "config", "submodule.recurse", "true")
+        self.assertPasses(self.guard("--base", base, "--head", base))
+        git(self.dir / ".lint-config", "checkout", "-q", "HEAD~1")
+        self.assertFails(self.guard(), ".lint-config: changed", "LINTEL_OWNER=1")
+        head = self.commit("move the pin")
+        self.assertFails(self.guard("--base", base, "--head", head), ".lint-config: changed", "LINTEL_OWNER=1")
+        git(self.dir, "config", "--unset", "diff.ignoreSubmodules")
+        self.write(".gitmodules", (self.dir / ".gitmodules").read_text() + "\tignore = all\n")
+        self.commit("ignore the submodule")
+        git(self.dir / ".lint-config", "checkout", "-q", "-")
+        self.assertFails(self.guard(), ".lint-config: changed", "LINTEL_OWNER=1")
+
+    def test_a_carriage_return_cannot_hide_a_python_suppression(self):
+        self.write("app.py", "x = 1\ny = 2\r+0\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "app.py: `# noqa: F401` lacks")
+
+    def test_a_symlink_without_a_suffix_is_read_as_git_reads_it(self):
+        os.symlink("/dev/zero", self.dir / "zero")
+        os.symlink("loop", self.dir / "loop")
+        self.commit("links")
+        result = subprocess.run([sys.executable, "-I", str(GUARD)], cwd=self.dir, capture_output=True, text=True,
+                                timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+    def test_a_push_pre_commit_runs_in_all_files_mode_judges_the_pushed_branch(self):
+        git(self.dir, "checkout", "-q", "--orphan", "other")
+        git(self.dir, "rm", "-rqf", ".")
+        self.write("app.py", "import os  # noqa: F401\n")
+        self.commit("a root commit with a suppression")
+        git(self.dir, "checkout", "-q", "main")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_LOCAL_BRANCH="refs/heads/other",
+                                    PRE_COMMIT_REMOTE_NAME="origin"), "app.py: `# noqa: F401` lacks")
+
+    def test_a_diff_setting_for_submodules_cannot_block_an_owner_bump(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        base = self.commit("pin lintel")
+        (rules / "fixture.py").write_text("import os  # noqa: F401\n")
+        git(rules, "add", "-A")
+        git(rules, "commit", "-q", "-m", "v2")
+        git(self.dir / ".lint-config", "pull", "-q")
+        head = self.commit("move the pin")
+        git(self.dir, "config", "diff.submodule", "diff")
+        self.assertPasses(self.guard("--base", base, "--head", head, LINTEL_OWNER="1"), "allowed: .lint-config")
+
+    def test_a_file_name_that_is_not_utf8_is_judged(self):
+        name = os.fsencode(self.dir) + b"/run\xe9"
+        with open(name, "wb") as script:
+            script.write(b"#!/bin/bash\necho hi  # noqa\n")
+        git(self.dir, "add", "-A")
+        result = self.guard()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("`# noqa` lacks", result.stdout)
+
+
+    def test_untracking_a_file_that_stays_on_disk_is_a_deletion(self):
+        self.write("a.py", "import os  # noqa: F401\n")
+        self.commit("a file")
+        git(self.dir, "rm", "-q", "--cached", "a.py")
+        self.assertPasses(self.guard())
+        git(self.dir, "reset", "-q")
+        (self.dir / "a.py").unlink()
+        (self.dir / "a.py").mkdir()
+        self.assertPasses(self.guard())
+
+
+    def test_an_error_git_reports_in_another_language_fails_closed(self):
+        self.write("app.py", f"x = 1\nimport os  # noqa: F401  reason=x; {FUTURE}\n")
+        _, calls = self.guard_with_git_failing_at(0)
+        for call in range(1, calls + 1):
+            with self.subTest(call=call):
+                result, _ = self.guard_with_git_failing_at(call, status=0, GIT_ERROR_WORD="Fehler", LANGUAGE="de")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+
+    def test_an_untracked_file_inside_the_lintel_submodule_is_not_a_pin_change(self):
+        rules = new_repo()
+        git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
+        self.commit("pin lintel")
+        (self.dir / ".lint-config" / "scratch.txt").write_text("x\n")
+        self.assertPasses(self.guard())
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ A merge is judged only on its own edits and conflict resolutions (class Parents)
 merge of the parents gives is not its change, and suppressions and baseline counts may reach what that merge keeps.
 With --base HEAD during a merge (MERGE_HEAD), each MERGE_HEAD commit is a parent too.
 
+Any git failure stops the guard with exit 2: a change it cannot read is not judged a pass (fails closed).
+
 Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF] | --pre-push]
   --pre-push checks each pushed commit that no remote has yet, against its parents, up to PRE_COMMIT_TO_REF (set by
   the pre-commit framework).
@@ -28,8 +30,10 @@ Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF]
 from __future__ import annotations
 
 import argparse
+import codecs
 import datetime
 import functools
+import io
 import json
 import os
 import re
@@ -37,6 +41,7 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TypeVar, cast
 
@@ -45,9 +50,15 @@ HINTS = {
     "suppressions": "Fix the code instead of suppressing it. A new suppression needs the owner and `reason=...; "
                     "until=YYYY-MM-DD`. An expired one: fix the code and delete it, or the owner extends it.",
     "lint-config": "Lint config changes need the owner. Fix the code instead, or fix the rule in lintel.",
+    "git-errors": "The guard could not read the change, so it fails closed. Fix what git reports and rerun; for a "
+                  "push, run `git fetch` first so every commit the remote has is in this clone.",
 }
 SOURCE_SUFFIXES = (".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".astro", ".vue",
                    ".svelte", ".sh", ".bash")
+# Source files are read as text whatever .gitattributes says, so a `-diff` or `binary` attribute cannot hide a
+# suppression; everything else as git shows it, so large binaries are not diffed or searched as text.
+AS_TEXT = tuple(f"*{suffix}" for suffix in SOURCE_SUFFIXES)
+PATHSPEC_MODES = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
 SHELL_SHEBANG = re.compile(r"#!.*\b(?:ba|da|k|z)?sh\b")
 SUPPRESSION = re.compile(r"#\s*(?:(?:ruff|flake8):\s*)?(?i:noqa)\b|#\s*ruff:\s*(?:ignore|disable)\b|#\s*type:\s*ignore"
                          r"|#\s*pyright:\s*(?:ignore|basic|standard|report\w+\s*=)|eslint-disable|/\*\s*eslint\s"
@@ -62,27 +73,88 @@ STRICT_TS = ("strict", "noImplicitAny", "strictNullChecks", "noUncheckedIndexedA
              "noImplicitReturns", "noFallthroughCasesInSwitch", "noUnusedLocals", "noUnusedParameters")
 TSCONFIG_FILES = ("include", "exclude", "files", "extends")
 PYPROJECT_TABLES = ("ruff", "pyright", "importlinter", "lintel", "vulture", "pytest")
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 Findings = list[tuple[str, str]]  # (README anchor, message)
 _K = TypeVar("_K")
 
 
-def git(*args: str) -> str:
-    run = subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, errors="replace")
-    return run.stdout if run.returncode == 0 else ""
+class GuardError(Exception):
+    """The guard cannot read what it must judge; main() reports it and exits 2."""
+
+
+# LC_ALL=C keeps git's messages in English (gettext ignores LANGUAGE under it), so its `error:` prefix is recognized
+GIT_ENV = {**{k: v for k, v in os.environ.items() if k not in PATHSPEC_MODES}, "LC_ALL": "C"}
+
+
+def git_run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    """Run git. Any exit status outside `ok` raises GuardError: an error is never read as "no change". A non-zero status
+    in `ok` (git's quiet "no match", "no such ref") is an answer only when git printed no error with it."""
+    raw = subprocess.run(["git", "-c", "core.quotePath=false", "-c", "color.ui=never", *args], capture_output=True,
+                         env=GIT_ENV, check=False)
+    # decoded by hand: text mode would turn a lone carriage return into a line break and split a line of content.
+    # surrogateescape keeps bytes that are not UTF-8, so a path that holds them still names its file.
+    run = subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode(errors="surrogateescape"),
+                                      raw.stderr.decode(errors="surrogateescape"))
+    # git grep reports a file it cannot read with an `error:` line and still exits 0, so such a line always fails
+    reported = any(line.startswith(("error:", "fatal:")) for line in run.stderr.splitlines())
+    if run.returncode not in ok or (run.returncode != 0 and run.stderr.strip()) or reported:
+        raise GuardError(f"`git {' '.join(args)}` failed (exit {run.returncode}): "
+                         f"{run.stderr.strip() or 'git printed no message'}")
+    return run
+
+
+def git(*args: str, ok: tuple[int, ...] = (0,)) -> str:
+    return git_run(*args, ok=ok).stdout
+
+
+def is_commit(ref: str) -> bool:
+    return bool(git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", ok=(0, 1)).strip())
+
+
+@functools.cache
+def empty_tree() -> str:
+    """The empty tree's id in this repository's hash (SHA-1 or SHA-256): the parent of a root commit."""
+    return git("hash-object", "-t", "tree", "/dev/null").strip()
+
+
+@functools.cache
+def blobs(ref: str) -> dict[str, str]:
+    """Each file in ref's tree, with its blob id. Submodules (gitlinks) are not files."""
+    entries = (entry.split("\t", 1) for entry in git("ls-tree", "-r", "-z", "--full-tree", ref).split("\0") if entry)
+    return {path: meta.split()[2] for meta, path in entries if meta.split()[1] == "blob"}
 
 
 def read(ref: str | None, path: str) -> str:
-    """`path` at `ref`, or in the working tree when ref is None; "" when absent."""
+    """`path` at `ref`, or in the working tree when ref is None; "" when it is not a file there."""
+    if ref is not None:
+        blob = blobs(ref).get(path)
+        return git("cat-file", "blob", blob) if blob else ""
     try:
-        return Path(path).read_text(errors="replace") if ref is None else git("show", f"{ref}:{path}")
-    except OSError:
+        if Path(path).is_symlink():  # git stores a link's target, and never follows it
+            return os.readlink(path)
+        return Path(path).read_bytes().decode(errors="surrogateescape")  # as git reads it: a carriage return is not a line break
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return ""
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 @functools.cache
 def is_source(ref: str | None, path: str) -> bool:
-    return path.endswith(SOURCE_SUFFIXES) or (Path(path).suffix == "" and bool(SHELL_SHEBANG.match(read(ref, path))))
+    return path.endswith(SOURCE_SUFFIXES) or (Path(path).suffix == "" and bool(SHELL_SHEBANG.match(start(ref, path))))
+
+
+def start(ref: str | None, path: str) -> str:
+    """The first bytes of `path`, enough for a shebang: a large working-tree file is not read whole."""
+    if ref is not None or Path(path).is_symlink():
+        return read(ref, path)[:256]
+    try:
+        with Path(path).open("rb") as file:
+            return file.read(256).decode(errors="surrogateescape")
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return ""
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 def until(text: str) -> datetime.date | None:
@@ -176,12 +248,38 @@ def diff_args(base: str, head: str | None) -> list[str]:
 
 def differences(base: str, head: str | None) -> dict[str, str]:
     """Each path that differs between base and head (the working tree when None), with its status letter."""
-    return {path: status for status, path in (line.split("\t", 1) for line in
-            git("diff", "--name-status", "--no-renames", *diff_args(base, head)).splitlines())}
+    fields = git("diff", "-z", "--name-status", "--no-renames", "--no-color", "--ignore-submodules=untracked",
+                 *diff_args(base, head)).split("\0")[:-1]
+    found = dict(zip(fields[1::2], fields[::2], strict=True))
+    for path in [path for path, status in found.items() if status == "D"] if head is None else []:
+        try:  # git reports a file it cannot stat as deleted; one still there was untracked, a real deletion
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as error:
+            raise GuardError(f"cannot read {path}: {error}") from error
+    return found
+
+
+def scripts(ref: str | None, paths: Iterable[str]) -> list[str]:
+    """The paths that are source files at ref only by their shebang, having no suffix."""
+    return [path for path in paths if Path(path).suffix == "" and is_source(ref, path)]
+
+
+def pathspecs(scripts: list[str]) -> tuple[list[str], list[str]]:
+    """Pathspecs for the source files, to read as text, and for everything else. A script without a suffix is a source
+    file by its shebang, so it is named one by one."""
+    return ([*AS_TEXT, *(f":(literal){path}" for path in scripts)],
+            [".", *(f":(exclude){glob}" for glob in AS_TEXT), *(f":(exclude,literal){path}" for path in scripts)])
+
+
+def unquote(path: str) -> str:
+    """A path as a diff header prints it: in double quotes with backslash escapes when it holds a special character."""
+    return codecs.escape_decode(path[1:-1].encode(errors="surrogateescape"))[0].decode(errors="surrogateescape") if path.startswith('"') else path
 
 
 def exists(ref: str | None, path: str) -> bool:
-    return Path(path).is_file() if ref is None else bool(git("rev-parse", "--verify", "--quiet", f"{ref}:{path}"))
+    return Path(path).is_file() if ref is None else path in blobs(ref)
 
 
 def allowed(base: Counter[_K], parents: list[Counter[_K]]) -> Counter[_K]:
@@ -208,15 +306,23 @@ class Parents:
         self.clean: set[str] = set()
         if len(bases) == 1:
             return
-        self.merge_base = git("merge-base", "--octopus", *bases).strip() or EMPTY_TREE
+        # exit 1 with no output: no common ancestor (unrelated histories); any other failure raises
+        self.merge_base = git("merge-base", "--octopus", *bases, ok=(0, 1)).strip()
+        if not self.merge_base and git("rev-parse", "--is-shallow-repository").strip() == "true":
+            raise GuardError("no merge base found, and this clone is shallow, so its history may stop before the "
+                             "merge base: run `git fetch --unshallow`, then retry")
+        self.merge_base = self.merge_base or empty_tree()
         self.moved = [differences(self.merge_base, base) for base in bases]
-        if len(bases) == 2 and self.merge_base != EMPTY_TREE:
-            run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", *bases],
-                                 capture_output=True, text=True, errors="replace")
-            tree, *conflicted = run.stdout.splitlines() or [""]
-            if run.returncode in (0, 1) and tree:  # 1: conflicts, listed after the merged tree
-                self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
-                self.clean -= differences(tree, head).keys()
+        if len(bases) == 2 and self.merge_base != empty_tree():
+            try:  # exit 1: conflicts, listed after the merged tree
+                tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", *bases,
+                                        ok=(0, 1)).split("\0")
+            except GuardError as error:
+                raise GuardError(f"{error} (judging a merge needs git 2.38 or later)") from error
+            if not tree:
+                raise GuardError(f"`git merge-tree` printed no merged tree for {' '.join(bases)}")
+            self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
+            self.clean -= differences(tree, head).keys()
 
     def movers(self, path: str) -> list[str]:
         """The parents that moved path; every parent when none did, as for a commit's single parent."""
@@ -267,20 +373,32 @@ def new_suppressions(base: str, head: str | None) -> dict[str, Counter[str]]:
     """Suppression comments each source file has more of than at base, counted by their text."""
     added: dict[str, Counter[str]] = {}
     removed: dict[str, Counter[str]] = {}
-    path = None
-    for line in git("diff", "-M", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-                    *diff_args(base, head)).splitlines():
-        if line.startswith(("diff --git", "--- ")):
-            continue
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") and is_source(head, line[6:]) else None
-        elif path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
-            (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
+    diff = ("diff", "-M", "--unified=0", "--no-color", "--ignore-submodules=untracked", "--submodule=short", "--no-ext-diff",
+            "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", *diff_args(base, head))
+    # a deleted script is judged at base, so a rename keeps both of its ends in the same diff
+    moved = differences(base, head)
+    text, others = pathspecs(scripts(head, [path for path, status in moved.items() if status != "D"])
+                             + scripts(base, [path for path, status in moved.items() if status == "D"]))
+    # old, new: the hunk's lines still to read on each side (git may add context lines), so content is never a header
+    path, old, new = None, 0, 0
+    for line in (git(*diff, "--text", "--", *text) + git(*diff, "--", *others)).split("\n"):
+        if old or new:
+            if line.startswith("\\"):  # "\ No newline at end of file"
+                continue
+            old -= line[:1] in " -"
+            new -= line[:1] in " +"
+            if path and line[:1] in "+-" and (match := SUPPRESSION.search(line, 1)):
+                (added if line[0] == "+" else removed).setdefault(path, Counter())[line[match.start():].strip()] += 1
+        elif hunk := HUNK.match(line):
+            old, new = (1 if count is None else int(count) for count in hunk.groups())
+        elif line.startswith("+++ "):
+            name = unquote(line[4:].removesuffix("\t"))  # git ends a header path holding a space with a tab
+            path = name[2:] if name.startswith("b/") and is_source(head, name[2:]) else None
     return {file: comments - removed.get(file, Counter()) for file, comments in added.items()}
 
 
 def suppressions_in(ref: str | None, path: str) -> Counter[str]:
-    return Counter(line[match.start():].strip() for line in read(ref, path).splitlines()
+    return Counter(line[match.start():].strip() for line in read(ref, path).split("\n")
                    if (match := SUPPRESSION.search(line)))
 
 
@@ -306,7 +424,12 @@ def suppression_changes(parents: Parents, head: str | None, problems: Findings, 
 
 def expired(head: str | None, problems: Findings) -> None:
     today = datetime.date.today()
-    for line in git("grep", "-I", "-n", "--null", "-E", "until=[0-9]{4}-", *([head] if head else [])).splitlines():
+    pattern, tree = ("--no-recurse-submodules", "-n", "--null", "--no-color", "-E", "-e", "until=[0-9]{4}-"), [head] if head else []
+    tracked = blobs(head) if head else git("ls-files", "-z").split("\0")[:-1]
+    text, others = pathspecs(scripts(head, tracked))
+    found = (git("grep", "--text", *pattern, *tree, "--", *text, ok=(0, 1))  # exit 1: no match
+             + git("grep", "-I", *pattern, *tree, "--", *others, ok=(0, 1)))
+    for line in filter(None, found.split("\n")):
         path, number, text = line.split("\0", 2)
         path = path.removeprefix(f"{head}:")
         if (date := until(text)) and date < today and SUPPRESSION.search(text) and is_source(head, path):
@@ -315,37 +438,61 @@ def expired(head: str | None, problems: Findings) -> None:
 
 def merge_heads() -> list[str]:
     """The other parents of the merge being committed (several for an octopus); [] when no merge is in progress."""
+    path = Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip())
     try:
-        return Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip()).read_text().split()
-    except OSError:
+        return path.read_text().split()
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise GuardError(f"cannot read {path}: {error}") from error
 
 
 def pushed_commits(head: str) -> list[tuple[list[str], str]]:
     """(parents, commit) for each commit being pushed that no remote has yet; a root commit's parent is the empty tree."""
     remote_tip = os.environ.get("PRE_COMMIT_FROM_REF", "").strip("0")
     known = [os.environ["PRE_COMMIT_FROM_REF"]] if remote_tip else []
+    if known and not is_commit(known[0]):
+        raise GuardError(f"the remote's tip {known[0]} is not in this clone: run `git fetch`, then push again")
     lines = git("rev-list", "--reverse", "--parents", head, "--not", *known, "--remotes").splitlines()
-    return [(line.split()[1:] or [EMPTY_TREE], line.split()[0]) for line in lines]
+    return [(line.split()[1:] or [empty_tree()], line.split()[0]) for line in lines]
+
+
+def unborn() -> bool:
+    """Whether HEAD names a branch that has no commit yet. A HEAD that cannot be read is not unborn."""
+    branch = git("symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()  # exit 1: detached
+    return bool(branch) and git_run("show-ref", "--verify", "--quiet", branch, ok=(0, 1)).returncode == 1
 
 
 def main() -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a path git gave as bytes that are not UTF-8 is still printable
+        sys.stdout.reconfigure(errors="backslashreplace")
+    try:
+        return judge()
+    except GuardError as error:
+        sys.stdout.write(f"baseline-guard: {error}\n\n{HINTS['git-errors']} See {DOCS}#git-errors\n")
+        return 2
+
+
+def judge() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--head", help="compare with this ref instead of the working tree")
     parser.add_argument("--pre-push", action="store_true", help="range from PRE_COMMIT_FROM_REF and PRE_COMMIT_TO_REF")
     args = parser.parse_args()
-    os.chdir(git("rev-parse", "--show-toplevel").strip() or ".")
-    head = os.environ.get("PRE_COMMIT_TO_REF") or "HEAD" if args.pre_push else args.head
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
+    # pre-commit names the pushed ref as PRE_COMMIT_TO_REF, or only as PRE_COMMIT_LOCAL_BRANCH when it pushes a root
+    # commit ("all files"); HEAD only for a run by hand, which sets neither
+    pushed = os.environ.get("PRE_COMMIT_TO_REF") or os.environ.get("PRE_COMMIT_LOCAL_BRANCH") or "HEAD"
+    head = pushed if args.pre_push else args.head
     for ref in [args.base, head] if not args.pre_push else [head]:
-        if ref and not git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
-            if ref == "HEAD" and not args.pre_push:
+        if ref and not is_commit(ref):
+            if ref == "HEAD" and not args.pre_push and unborn():
                 return 0  # no commits yet: nothing to compare against
             sys.stdout.write(f"baseline-guard: unknown ref {ref}\n")
             return 2
     parents = [args.base, *(merge_heads() if args.base == "HEAD" else [])]
     for ref in parents[1:]:
-        if not git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
+        if not is_commit(ref):
             sys.stdout.write(f"baseline-guard: MERGE_HEAD names an unknown commit {ref}\n")
             return 2
     comparisons = pushed_commits(head) if args.pre_push else [(parents, head)]

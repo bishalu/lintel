@@ -92,6 +92,15 @@ pushed ref, so push one branch at a time.
 The guard stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
 hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as guard bugs.
 
+## Git errors
+The guard judges only what git shows it, so any git failure stops it with exit 2 and the failing command, instead of
+being read as "no change". A quiet "no match" or "no such ref" counts as an answer only when git printed no error with
+it, and an `error:` line git prints fails the guard even when git exits 0 (as `git grep` does for a file it cannot
+read). Fix what git reports and rerun. For a push, the usual cause is a remote tip this clone does not have: run `git
+fetch`, then push again. A merge in a shallow clone with no merge base needs `git fetch --unshallow`, and judging a
+merge needs git 2.38 or later (`git merge-tree --write-tree`). Source files are read as text whatever `.gitattributes`
+says, so a `-diff` attribute cannot hide a suppression.
+
 ## Doc check
 `doc_check.py` fails on a relative Markdown link or `#anchor` that points nowhere, a CLAUDE.md that is not exactly
 `@AGENTS.md` (Claude Code reads only CLAUDE.md), and an AGENTS.md over 100 lines (it is a map; rules live in checks).
