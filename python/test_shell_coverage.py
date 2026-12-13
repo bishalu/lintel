@@ -12,12 +12,10 @@ SCRIPT = Path(__file__).with_name("shell_coverage.py")
 class ShellCoverageTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
         self.write("sgconfig.yml", "ruleDirs:\n  - .lint-config/rules\nlanguageGlobs:\n  bash: [check, pre-push]\n")
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
 
     def write(self, rel: str, text: str) -> None:
         path = self.repo / rel
