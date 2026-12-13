@@ -62,7 +62,7 @@ GATE_KEYS = {"docs", "owner_paths", "commit_tree", "link", "gitleaks_inline_allo
              "doc_check", "file_baseline", "step", "commands", "install"}
 STEP_KEYS = {"name", "run", "tiers", "when_exists", "when_changed", "offline"}
 COMMAND_KEYS = {"run", "help"}
-RESERVED_COMMANDS = {"install", "pre-push", "sync-guard", "help"}
+RESERVED_COMMANDS = {"install", "pre-push", "sync-guard", "help", *TIERS}
 
 
 class ConfigError(Exception):

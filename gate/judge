@@ -34,7 +34,7 @@ if git cat-file -e "$commit:scripts/check" 2>/dev/null; then
   # A pin bump must name a published lintel release: a v* tag on lintel's origin (.gitmodules' URL in COMMIT), so a
   # local commit or local tag cannot pass as one. Offline, or when origin cannot be read, it warns and does not fail.
   bumped=1
-  for parent in $(git rev-list --parents -n1 "$commit" | cut -d' ' -f2-); do
+  for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do
     [ "$(git rev-parse -q --verify "$parent:.lint-config" 2>/dev/null)" != "$pin" ] || bumped=0
   done
   if [ "$bumped" = 1 ]; then

@@ -107,7 +107,8 @@ strings) and `deny(reason)`. Its tests run as a configured step.
 `./scripts/check --install` writes [`gate/hooks/pre-commit`](../gate/hooks/pre-commit) and
 [`gate/hooks/pre-push`](../gate/hooks/pre-push) into `.git/hooks`, which every worktree shares. A checkout whose HEAD
 has no `scripts/check` commits ungated; a deleted or non-executable `scripts/check` on a gated branch blocks the
-commit (`git checkout HEAD -- scripts/check`). A push from an ungated checkout refuses a tip that has the gate (push it
+commit (`git checkout HEAD -- scripts/check`). A pushed commit that removes `scripts/check` (a revert of the adoption, say) is still
+judged, and turning the gate off needs the owner. A push from an ungated checkout refuses a tip that has the gate (push it
 from a worktree of that branch) and scans the rest for secrets. A branch still on a pre-commit-framework
 `scripts/check` gets `PRE_COMMIT_*` set per pushed ref. The gate fails until the installed hooks match the pinned
 lintel's and `core.hooksPath` is unset.

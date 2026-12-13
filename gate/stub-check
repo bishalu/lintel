@@ -86,8 +86,15 @@ case "${1:-}" in
     [ -n "$refs" ] || refs="HEAD $(git rev-parse HEAD) HEAD 0000000000000000000000000000000000000000"
     while read -r _ local_sha _ _; do
       [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $ZERO_RE ]] || continue
+      pushed="$(git rev-list --reverse --topo-order --parents "$local_sha" --not --remotes)" \
+        || die "Could not list the commits this push carries (the git error is above). Often: git fetch, then retry." owner-approval
       while read -r commit parents; do
-        git cat-file -e "$commit:scripts/check" 2>/dev/null || continue  # pre-gate: the engine refuses or scans it
+        [ -n "$commit" ] || continue
+        # Gated: it has scripts/check, or removes it from a parent that had it (turning the gate off is an owner
+        # change). Pre-gate commits are the engine's to refuse or scan.
+        gated=0
+        for c in $commit $parents; do if git cat-file -e "$c:scripts/check" 2>/dev/null; then gated=1; break; fi; done
+        [ "$gated" = 1 ] || continue
         base_pin=""
         for parent in $parents; do base_pin="$(pin_of "$parent")"; [ -z "$base_pin" ] || break; done
         [ -n "$base_pin" ] || base_pin="$(pin_of "$commit")"
@@ -95,7 +102,7 @@ case "${1:-}" in
         first="${parents%% *}"; [ -n "$first" ] || first="$(git hash-object -t tree /dev/null)"
         judge "$commit" "$base_pin" --base "$first" --head "$commit" \
           || die "lintel's owner checks refused $(git rev-parse --short "$commit") (above). Fix it in a new commit, or have the owner push it with LINTEL_OWNER=1." owner-approval
-      done < <(git rev-list --reverse --topo-order --parents "$local_sha" --not --remotes)
+      done <<< "$pushed"
     done <<< "$refs"
     exec "$LINTEL/gate/check" "$@" <<< "$refs"
     ;;

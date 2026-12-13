@@ -83,6 +83,7 @@ class Schema(unittest.TestCase):
                               ('[gate]\nowner_paths = ["/etc"]\n', "inside the repo"),
                               ('[[gate.step]]\nname = "x"\nrun = "make"\n', "non-empty list"),
                               ('[gate.commands.install]\nrun = ["x"]\n', "not an allowed command name"),
+                              ('[gate.commands.push]\nrun = ["x"]\n', "not an allowed command name"),
                               ("[gate\n", "not valid TOML")):
             with self.subTest(text), self.assertRaisesRegex(gate_config.ConfigError, message):
                 gate_config.load(text)
@@ -105,7 +106,7 @@ class Steps(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t"}
         self.env = env
         subprocess.run(["git", "init", "-q"], cwd=self.dir, check=True, env=env)

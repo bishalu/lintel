@@ -116,6 +116,11 @@ class DocCheckTest(unittest.TestCase):
         self.assertIn("AGENTS.md has 102 lines", result.stdout)
         self.assertIn("CLAUDE.md must contain only `@AGENTS.md`", result.stdout)
 
+    def test_changed_mode_accepts_a_link_to_the_repo_root(self) -> None:
+        self.write("docs/up.md", "[home](..) and [also](../)\n")
+        result = self.changed(self.snapshot(), "docs/up.md")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_changed_mode_fails_closed_on_an_unknown_commit(self) -> None:
         self.assertEqual(self.changed("f" * 40, "AGENTS.md").returncode, 2)
 

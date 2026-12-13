@@ -39,8 +39,8 @@ class Gate(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.template = Path(tmp.name) / "lintel"
         cls.template.mkdir()
-        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@t"}
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         for name in SHIPPED:
             src = LINTEL / name
             if src.is_dir():
@@ -423,11 +423,40 @@ class Gate(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "later", GIT_COMMITTER_DATE="2000-01-01T00:00:00")
         self.assertRefused(self.push("main"), "scripts/gate/x.py", "LINTEL_OWNER=1")
 
+    def test_every_ref_in_one_push_is_judged(self):
+        self.publish()
+        self.git("checkout", "-q", "-b", "clean")
+        self.write("b.py", "y = 2\n")
+        self.assertAccepted(self.commit("clean"))
+        self.git("checkout", "-q", "-b", "edits-the-gate", "main")
+        self.write("scripts/gate/x.py", "x = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "gate edit")
+        self.assertRefused(self.push("clean", "edits-the-gate"), "scripts/gate/x.py", "LINTEL_OWNER=1")
+        self.assertRefused(self.push("edits-the-gate", "clean"), "scripts/gate/x.py", "LINTEL_OWNER=1")
+
+    def install_gitleaks(self):
+        """gitleaks where --install puts it, for the hook's ungated path, which has no pin to read a version from."""
+        tools = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "lintel-tools"
+        (tools / "gitleaks-8.30.1").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.bin / "gitleaks", tools / "gitleaks-8.30.1" / "gitleaks")
+        return tools
+
+    def test_a_commit_that_removes_the_gate_needs_the_owner_at_push(self):
+        self.publish()
+        self.install_gitleaks()
+        self.git("checkout", "-q", "-b", "undo")
+        self.git("rm", "-q", "scripts/check")
+        self.git("commit", "-q", "--no-verify", "-m", "drop the gate")
+        self.assertRefused(self.push("undo"), "removes scripts/check", "LINTEL_OWNER=1")
+        self.git("checkout", "-q", "main")
+        self.assertRefused(self.push("undo:refs/heads/undo"), "scripts/check", "LINTEL_OWNER=1")
+        self.git("checkout", "-q", "undo")
+        self.assertAccepted(self.push("undo", LINTEL_OWNER="1"))
+
     def test_a_push_from_an_ungated_checkout_of_a_gated_tip_is_refused(self):
         self.publish()
-        tools = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "lintel-tools"
-        (tools / "gitleaks-8.30.1").mkdir(parents=True)
-        shutil.copy2(self.bin / "gitleaks", tools / "gitleaks-8.30.1" / "gitleaks")
+        tools = self.install_gitleaks()
         self.git("checkout", "-q", "--orphan", "plain")
         self.git("rm", "-q", "-r", "--cached", ".")
         for name in ("scripts/check", "lintel.toml", ".gitmodules"):
@@ -528,6 +557,11 @@ class Gate(unittest.TestCase):
         self.assertAccepted(self.commit("export mode", LINTEL_OWNER="1"), "All checks passed")
         self.write("docs/b.md", "[dead](nowhere.md)\n")
         self.assertRefused(self.commit("dead link"), "nowhere.md")
+        self.git("reset", "-q", "HEAD", "--", "docs/b.md")
+        (self.dir / "docs" / "b.md").unlink()
+        self.write("docs/caf\u00e9 [1].md", "[ok](a.md)\n")
+        self.write("na\u00efve.py", "n = 1\n")
+        self.assertAccepted(self.commit("non-ASCII and glob characters in names"), "All checks passed")
 
 
 if __name__ == "__main__":

@@ -230,6 +230,8 @@ def segments(text: str) -> list[list[str]]:
 
 def check_assignment(token: str) -> str | None:
     name = token.split("=", 1)[0]
+    if name == "LINTEL_OWNER":  # reached only when quotes split the literal the raw-text check looks for
+        return "owner"
     if name == "SKIP":
         return "skip"
     if "hookspath" in token.lower():
@@ -392,7 +394,8 @@ def env_split(seg: list[str], i: int) -> tuple[str, int] | None:
     cluster such as -iS), its value and the index after it."""
     word = seg[i]
     following = (seg[i + 1], i + 2) if i + 1 < len(seg) else ("", i + 1)
-    if word == "--split-string" or (len(word) > 4 and "--split-string".startswith(word.split("=", 1)[0])):
+    name = word.split("=", 1)[0]
+    if len(name) >= 3 and "--split-string".startswith(name):  # getopt accepts any unambiguous prefix: --s
         return (word.split("=", 1)[1], i + 1) if "=" in word else following
     if not re.fullmatch(r"-[^-].*", word):
         return None
@@ -542,4 +545,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Any failure must block: Claude Code lets the call run on every exit status but 2.
+        sys.stderr.write(f"Blocked: the guard could not read this command ({error}), so it is not allowed. See "
+                         f"{DEFAULT_DOCS}.\n")
+        raise SystemExit(2) from error

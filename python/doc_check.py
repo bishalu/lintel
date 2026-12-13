@@ -130,7 +130,7 @@ class Commit:
         self.anchor_sets: dict[str, set[str]] = {}
 
     def exists(self, path: str) -> bool:
-        return path in self.files or path in self.dirs
+        return path == "." or path in self.files or path in self.dirs
 
     def read(self, path: str) -> str | None:
         if path not in self.texts:

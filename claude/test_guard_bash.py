@@ -93,6 +93,11 @@ DENY = {
     "sudo -a value before commit -n": 'sudo -a pam git commit -n -m wip',
     "sudo -c value before commit -n": 'sudo -c staff git commit -n -m wip',
     "xargs --process-slot-var value": 'xargs --process-slot-var X git commit -n',
+    "env --s abbreviates --split-string": "env --s 'git commit -n -m wip'",
+    "env --sp= abbreviates --split-string": "env --sp='git push --no-verify'",
+    "LINTEL_OWNER split by quotes, env assignment": 'env LINTEL_"OWNER"=1 git commit -m wip',
+    "LINTEL_OWNER split by quotes, prefix": "LINTEL_'OWNER'=1 git commit -m wip",
+    "LINTEL_OWNER split by quotes, exported": "export LINTEL_'OWNER'=1; git commit -m wip",
 }
 
 ALLOW = {
@@ -293,7 +298,10 @@ class GuardBash(unittest.TestCase):
         self.assertEqual(decide('git status "unterminated', owner_env="1"), "pass")
 
     def test_bad_input_fails_closed(self) -> None:
-        self.assertTrue(run_hook("not json").startswith("exit "))
+        # Claude Code blocks a call only on exit 2; any other failure lets the command run.
+        for stdin in ("not json", '{"tool_input": {}}', "[]"):
+            with self.subTest(stdin):
+                self.assertEqual(run_hook(stdin), "exit 2")
 
 
     def test_reasons_point_at_agents_md_without_a_lintel_toml(self) -> None:
