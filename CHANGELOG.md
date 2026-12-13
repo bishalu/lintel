@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0 - 2026-12-13
+
+- **The shared gate.** lintel now ships the commit and push gate that repos carried as copies
+  ([The gate](python/README.md#the-gate)): the stub every repo carries as `scripts/check` (`gate/stub-check`), the
+  engine (`gate/check`), the owner-check judge (`gate/judge`), the hook bodies (`gate/hooks/`) and the agent guard
+  (`claude/guard_bash.py`). A repo keeps `lintel.toml`, the vendored guard and its own steps.
+- The judge runs from the lintel the base commit pinned, so a pin bump is judged by the lintel the owner already
+  approved. Its command line (`gate/judge --commit COMMIT`) is a contract later stubs rely on. It checks that the stub
+  and the vendored guard equal the pinned lintel's copies, and that a pin bump names a published release (a `v*` tag
+  on the `.gitmodules` URL; offline it warns and does not fail).
+- `python/judged.py`: one implementation of what a commit changed itself, used by `baseline_guard.py`, the owner-path
+  check and the engine. A merge that puts a directory where a parent changed a file (git moves the file aside to
+  `NAME~PARENT`) is now judged as the merge's own change; before, `baseline_guard.py` read it as git's clean merge.
+- `baseline_guard.py --commit COMMIT` judges a commit against all of its parents. `lintel.toml` is lint config.
+- `python/owner_paths.py`: `scripts/gate/`, `.lintel-baseline.json`, `.shellcheckrc`, `.gitleaks.toml` and
+  `.gitleaksignore`, plus a repo's `owner_paths`, need `LINTEL_OWNER=1`, merge-aware. A repo cannot drop a built-in.
+- `python/gate_config.py`: the `lintel.toml` schema, strict for the engine and tolerant (owner paths only) for the
+  judge, and the step runner.
+- `python/file_baseline.py`: `.lintel-baseline.json` for ast-grep findings, with shellcheck as an option, skip
+  prefixes, several parents and the parent ratchet (a fixed finding may not come back). Fewer findings pass and print
+  the prune command.
+- `doc_check.py --rev REV FILE...` checks only the given Markdown files, read from a commit.
+  `shell_coverage.py --rev REV` reads a commit.
+- The agent guard reads each wrapper's own options, understands `env -S` / `--split-string` (a split string is checked
+  as the command it runs, a variable it expands is refused, and a `LINTEL_OWNER` it spells across quotes is caught),
+  reads `sudo -a/-c` and `xargs --process-slot-var` values, denies `npm run check` while `LINTEL_OWNER` is inherited,
+  points its messages at `lintel.toml`'s `[gate] docs`, and exposes `simple_commands` and `deny` for repo guard rules.
+- Tests: `python/run_tests.py` runs `python/` and `claude/`, and fails a run that leaves anything in `TMPDIR`.
+- Docs links in rules and Ruff messages point at v0.3.0.
+
 ## 0.2.3 - 2026-12-10
 
 - `baseline_guard.py` fails closed on any git error. Before, a failing git command was read as empty output, so a

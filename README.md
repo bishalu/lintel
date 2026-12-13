@@ -14,7 +14,8 @@ import next from 'lintel/next';           // or lintel/base, lintel/node, lintel
 export default [...next, ...repoRules];
 ```
 Add lintel as a submodule at `.lint-config/`; Python, shell, the guard and the doc check:
-[python/README.md](python/README.md).
+[python/README.md](python/README.md). The commit and push gate (`gate/`, the agent guard in `claude/`) is shared
+too: a repo carries the stub `scripts/check`, a `lintel.toml` and its own steps ([The gate](python/README.md#the-gate)).
 Start a new repo from `bishalu/repo-template`, which wires both.
 
 | Export | Adds |

@@ -16,6 +16,13 @@ real bad code, and a README that says what to do instead.
 - **Shell scripts no rule scans**: `python/shell_coverage.py`.
 - **Suppressions with no reason or expiry**: `python/baseline_guard.py`.
 
+## Already covered in v0.3.0
+
+- **Gate code copied per repo**: the commit and push gate and the agent guard ship from lintel (`gate/`, `claude/`); a
+  repo keeps a stub, `lintel.toml` and its own steps.
+- **one-check-entry**, for hooks: the hooks are lintel's and run only `scripts/check`, and the engine refuses a
+  checkout whose hooks differ. CI calling a different script is still a candidate.
+
 ## Config and startup
 
 | Rule | Flags | Instead | Why | Tool | Repos |

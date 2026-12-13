@@ -11,6 +11,121 @@ scripts here are stdlib-only and run with `python3 -I`.
 | `baseline_guard.py` | `python3 -I .lint-config/python/baseline_guard.py` (commit) and `... --pre-push` (push): fails when a change grows a baseline, adds a suppression, or edits lint config without the owner |
 | `doc_check.py` | `python3 -I .lint-config/python/doc_check.py`: dead links and anchors, CLAUDE.md, AGENTS.md budget |
 | `shell_coverage.py` | `python3 -I .lint-config/python/shell_coverage.py`: every shell script is one ast-grep scans |
+| `../gate/`, `../claude/` | the shared gate: `scripts/check` is `gate/stub-check`, and `lintel.toml` configures it ([The gate](#the-gate)) |
+
+## The gate
+From v0.3.0 lintel ships the whole commit and push gate, so a fix to it is written and reviewed once and reaches each
+repo through an owner-approved pin bump. A repo carries only:
+- `scripts/check`: the stub, byte-identical to [`gate/stub-check`](../gate/stub-check);
+- `lintel.toml`: which checks run, its steps and commands, added owner paths ([below](#linteltoml));
+- `.claude/hooks/guard_bash.py`: the agent guard, byte-identical to [`claude/guard_bash.py`](../claude/guard_bash.py);
+- its own step scripts (by convention under `scripts/gate/`, an owner path) and any repo guard rules.
+
+`./scripts/check` runs the commit tier on the staged snapshot; the pre-push hook runs `./scripts/check --pre-push`
+with git's refs on stdin (with none, it falls back to the pre-commit framework's `PRE_COMMIT_FROM_REF` and
+`PRE_COMMIT_TO_REF`). `./scripts/check --install` writes the hooks, the vendored guard and stub, fetches the pinned
+tools and runs the repo's install steps; `--sync-guard` rewrites only the vendored files; `--<name>` runs a
+`[gate.commands]` entry.
+
+What runs, in order:
+1. The stub finds lintel: the checkout's `.lint-config` if it is a clean checkout of the pinned commit, else, in a
+   linked worktree whose own submodule is empty, the main worktree's when that is a clean checkout of the same commit.
+   Anything else fails and names `git submodule update --init .lint-config`.
+2. The stub runs [the judge](#the-judge) from the lintel the base commit pinned: HEAD in the commit tier, each pushed
+   commit's parent in the push tier.
+3. The stub hands over to the pinned lintel's engine, [`gate/check`](../gate/check), which reads `lintel.toml` from
+   the judged commit (the staged snapshot, or each pushed tip), never the working tree, so an unstaged edit cannot
+   turn a check off. In a temporary tree under git's common dir it runs gitleaks on what is committed or pushed, Ruff
+   on changed Python files, the [file baseline](#file-baseline), [shell coverage](#shell-scripts), the
+   [doc check](#doc-check), and the repo's steps.
+
+The push tier judges every pushed ref from its oldest new commit by ancestry, not date. A push that mixes commits from
+before the gate (no `scripts/check`) with gated ones is refused, naming the two-step push; a ref with no gated commit
+gets the secret scan only. A tip that pins another lintel than this checkout runs is refused with the command to push
+it from its own worktree. The engine requires the installed hooks to match [`gate/hooks/`](../gate/hooks) byte for
+byte, and `--install` replaces only hooks it recognizes as the gate's.
+
+### The judge
+`gate/judge --commit COMMIT` (with `LINTEL_REPO` naming a lintel checkout that holds the pinned objects) judges COMMIT
+against all of its parents and exits 0, 1 (refused) or 2 (could not judge; fails closed). Later stubs depend on this
+contract, so it only grows compatibly. It runs `baseline_guard.py --commit`, [the owner paths](#owner-paths), and
+checks that the stub and the vendored guard equal the copies in the lintel COMMIT pins, so a pin bump that changes the
+guard must re-vendor it in the same commit (`./scripts/check --sync-guard`). A pin bump must name a published lintel
+release (a `v*` tag on the `.gitmodules` URL, read with `git ls-remote`); when that URL cannot be reached it warns and
+does not fail. The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
+and runs it before anything from the new pin, so a pin bump is judged by the lintel the owner already approved. A
+base pin from v0.2.x has no judge; the stub runs only its `baseline_guard.py`, which owner-gates the bump itself.
+
+### lintel.toml
+Read with [`gate_config.py`](gate_config.py), whose docstring is the schema. Unknown keys and wrong types fail and name
+the key. Nothing in it can remove a built-in owner path or the baseline guard. With no `lintel.toml` the defaults run
+and the gate says so.
+
+```toml
+[gate]
+docs = "AGENTS.md#when-a-check-blocks-you"   # where messages point; the agent guard reads it too
+owner_paths = ["requirements-light.txt"]      # added to the built-ins
+commit_tree = "worktree"                      # or "export": the staged files only (no repo steps need the tree)
+link = ["node_modules", ".venv"]              # checkout paths linked into the temporary tree
+gitleaks_inline_allow = false                 # honor `gitleaks:allow` comments
+doc_check = "tree"                            # "tree", "changed" or "off"
+file_baseline = { shellcheck = true, skip = ["eval/fixture/"] }
+
+[[gate.step]]
+name = "eslint"
+run = ["npm", "run", "-s", "lint"]
+tiers = ["commit", "push"]
+when_exists = "package.json"
+
+[gate.commands.heavy]                         # ./scripts/check --heavy [args]
+run = ["bash", "scripts/gate/heavy.sh"]
+```
+
+Steps run in the temporary tree with `WT`, `BASE`, `HEAD`, `ROOT`, `LINTEL`, `GATE_TIER` and `CHANGED` (the changed
+paths, one per line) set. A failing step shows its last 30 lines and the command to rerun it.
+
+### Owner paths
+[`owner_paths.py`](owner_paths.py) owner-gates `scripts/gate/`, `.lintel-baseline.json`, `.shellcheckrc`,
+`.gitleaks.toml` and `.gitleaksignore`, plus each `owner_paths` entry in `lintel.toml` (read from the commit and its
+parents). `baseline_guard.py` already owner-gates lint config, `lintel.toml`, `scripts/check`, `.claude/`,
+`.gitmodules` and the pin. Each commit is judged on what it changed itself ([`judged.py`](judged.py)), so a clean
+merge of main needs no owner, while taking back a stale copy, deleting a gate file through unrelated history, or
+putting a directory where main changed a gate file does.
+
+### File baseline
+[`file_baseline.py`](file_baseline.py) holds lintel's ast-grep findings (and shellcheck warnings, when
+`file_baseline.shellcheck` is on) per file and rule to `.lintel-baseline.json`, and, given a commit's parents, to the
+most any parent had while under the baseline, so a fixed finding cannot come back. Fewer findings pass and print the
+`prune` command.
+
+### Repo guard rules
+A repo's own agent rule goes in a second PreToolUse hook, `.claude/hooks/guard_local.py`, which imports the vendored
+guard for `simple_commands(command)` (every simple command of a line, including `bash -c`, `eval` and `env -S`
+strings) and `deny(reason)`. Its tests run as a configured step.
+
+### Hooks
+`./scripts/check --install` writes [`gate/hooks/pre-commit`](../gate/hooks/pre-commit) and
+[`gate/hooks/pre-push`](../gate/hooks/pre-push) into `.git/hooks`, which every worktree shares. A checkout whose HEAD
+has no `scripts/check` commits ungated; a deleted or non-executable `scripts/check` on a gated branch blocks the
+commit (`git checkout HEAD -- scripts/check`). A push from an ungated checkout refuses a tip that has the gate (push it
+from a worktree of that branch) and scans the rest for secrets. A branch still on a pre-commit-framework
+`scripts/check` gets `PRE_COMMIT_*` set per pushed ref. The gate fails until the installed hooks match the pinned
+lintel's and `core.hooksPath` is unset.
+
+### Upgrading lintel
+The pin is `.lint-config`, and it must be a clean checkout of the commit the index pins (`git submodule update --init
+.lint-config`). To upgrade, the owner checks out a published release there, runs `./scripts/check --sync-guard`,
+stages `.lint-config` with the vendored files, and commits with `LINTEL_OWNER=1`. The judge is the old pin's, so a
+missing old commit in `.lint-config`'s objects fails and names `git -C .lint-config fetch origin`.
+
+### Migrating a repo
+1. First commit: characterization tests that pass on the repo's current gate.
+2. Owner commit (`LINTEL_OWNER=1`): bump `.lint-config` to the release, copy `gate/stub-check` to `scripts/check`
+   and `claude/guard_bash.py` to `.claude/hooks/guard_bash.py` (`./scripts/check --sync-guard` does both once the
+   pin is bumped), add `lintel.toml`, and delete the helpers lintel now ships.
+3. Each clone: `./scripts/check --install`. A clone on the pre-commit framework first runs `pre-commit uninstall` (the
+   owner: the agent guard refuses it), then `./scripts/check --install`. Until then the framework's hook still calls
+   `scripts/check`, which works.
 
 ## ast-grep rules
 A repo keeps its own `sgconfig.yml`:
@@ -87,8 +202,8 @@ the two parents. Suppression comments and baseline counts may reach what git's m
 the count of a parent that changed it, else the merge base's. So merging the owner's approved changes from main
 needs nothing, and a suppression, baseline growth or lint-config edit made in the merge itself still does. So does
 taking back a stale parent's copy over the owner's change, or deleting the gate in a merge of unrelated history. A
-parent that no remote has yet is checked as a pushed commit of its own. The pre-commit framework passes the hook one
-pushed ref, so push one branch at a time.
+parent that no remote has yet is checked as a pushed commit of its own. The gate's pre-push hook passes every pushed
+ref, and each is judged.
 The guard stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
 hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as guard bugs.
 

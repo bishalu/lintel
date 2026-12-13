@@ -465,6 +465,44 @@ class BaselineGuard(unittest.TestCase):
         git(self.dir, "rm", "-q", "ruff.toml", "eslint-suppressions.json")
         self.assertFails(self.guard(), "ruff.toml: changed", "eslint-suppressions.json: deleted")
 
+    def test_a_merge_that_puts_a_directory_where_main_changed_lint_config_is_judged(self):
+        self.write("ruff.toml", "line-length = 100\n")
+        self.commit("gate file")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        git(self.dir, "rm", "-q", "ruff.toml")
+        self.write("ruff.toml/notes.md", "a directory where the file was\n")
+        feature = self.commit("a directory in ruff.toml's place")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("ruff.toml", "line-length = 88\n")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", self.commit("owner tightens ruff"))
+        git(self.dir, "checkout", "-q", "feature")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-commit", "main"], cwd=self.dir, capture_output=True)
+        for aside in self.dir.glob("ruff.toml~*"):
+            aside.unlink()
+        git(self.dir, "add", "-A")
+        self.assertFalse((self.dir / "ruff.toml").is_file())
+        self.assertFails(self.guard(), "ruff.toml: changed")
+        head = self.commit("merge main, keeping the directory")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head),
+                         "ruff.toml: changed")
+
+    def test_a_conflict_resolution_in_a_file_with_a_non_ascii_name_is_judged(self):
+        self.write("café.py", "x = 1\n")
+        self.commit("café")
+        git(self.dir, "checkout", "-q", "-b", "feature")
+        self.write("café.py", "x = 2\n")
+        feature = self.commit("feature edits café.py")
+        git(self.dir, "checkout", "-q", "main")
+        self.write("café.py", "x = 3\n")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", self.commit("main edits café.py"))
+        git(self.dir, "checkout", "-q", "feature")
+        result = subprocess.run(["git", "merge", "-q", "--no-ff", "main"], cwd=self.dir, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, "expected a conflict in café.py")
+        self.write("café.py", "x = 3\nimport os  # noqa: F401\n")
+        self.assertFails(self.guard(), "café.py: `# noqa: F401` lacks")
+        head = self.commit("merge main, with a suppression in the resolution")
+        self.assertFails(self.guard("--pre-push", PRE_COMMIT_FROM_REF=feature, PRE_COMMIT_TO_REF=head), "F401")
+
     def test_a_merge_cannot_turn_off_a_strict_flag_that_one_parent_lacks(self):
         git(self.dir, "checkout", "-q", "-b", "feature")
         self.write("feature.py", "y = 1\n")

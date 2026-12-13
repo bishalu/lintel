@@ -1,6 +1,6 @@
 {
   "name": "lintel",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "description": "Shared lint rules (ESLint flat configs, Ruff base, ast-grep rules) that make agent mistakes impossible to merge.",
   "type": "module",
@@ -24,11 +24,13 @@
     "astro",
     "python",
     "rules",
-    "sgconfig.yml"
+    "sgconfig.yml",
+    "gate",
+    "claude"
   ],
   "scripts": {
     "test": "node --test rules/*/rule.test.js tests/*.test.js && ast-grep test && python3 -I python/run_tests.py",
-    "check": "npm test && eslint . && python3 -I python/doc_check.py && python3 -I python/shell_coverage.py && uvx ruff@0.17.6 check python && ast-grep scan --error=unused-suppression --globs '!python/test_*.py' --globs '!tests/fixtures/**' . .githooks",
+    "check": "npm test && eslint . && python3 -I python/doc_check.py && python3 -I python/shell_coverage.py && uvx ruff@0.17.6 check python claude && ast-grep scan --error=unused-suppression --globs '!python/test_*.py' --globs '!tests/fixtures/**' . .githooks",
     "setup-hooks": "git config core.hooksPath .githooks"
   },
   "peerDependencies": {

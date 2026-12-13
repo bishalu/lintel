@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# lintel gate hook, written by ./scripts/check --install (lintel gate/hooks/pre-commit). Do not edit: the gate
+# requires the installed copy to match the pinned lintel's. A branch whose HEAD and index have no scripts/check is not
+# gated; one that has it runs it, and a deleted or non-executable copy blocks the commit.
+root="$(git rev-parse --show-toplevel)" || exit 1
+if [ -x "$root/scripts/check" ] && [ -f "$root/scripts/check" ]; then exec "$root/scripts/check"; fi
+if git cat-file -e HEAD:scripts/check 2>/dev/null || git cat-file -e :scripts/check 2>/dev/null; then
+  echo "scripts/check is missing or not executable, so this commit cannot be checked. Restore it: git checkout HEAD -- scripts/check. See lintel python/README.md#hooks"
+  exit 1
+fi
+exit 0
