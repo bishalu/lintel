@@ -16,14 +16,12 @@ def run(repo: Path) -> subprocess.CompletedProcess[str]:
 class DocCheckTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
         self.write("AGENTS.md", "# AGENTS.md\n\nSee [architecture](docs/architecture.md#layers).\n")
         self.write("CLAUDE.md", "@AGENTS.md\n")
         self.write("docs/architecture.md", "# Architecture\n\n## Layers\n\nApp, then core. [Back](../AGENTS.md)\n")
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
 
     def write(self, rel: str, text: str) -> None:
         path = self.repo / rel

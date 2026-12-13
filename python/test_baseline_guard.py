@@ -28,8 +28,15 @@ def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def new_repo():
-    path = Path(tempfile.mkdtemp())
+def temp_dir(case):
+    """A fresh directory that is removed when case ends, pass or fail."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    return Path(tmp.name)
+
+
+def new_repo(case):
+    path = temp_dir(case)
     git(path, "init", "-q", "-b", "main")
     git(path, "config", "user.email", "t@t")
     git(path, "config", "user.name", "t")
@@ -38,7 +45,7 @@ def new_repo():
 
 class BaselineGuard(unittest.TestCase):
     def setUp(self):
-        self.dir = new_repo()
+        self.dir = new_repo(self)
         self.write("app.py", "x = 1\n")
         self.write("eslint-suppressions.json", {"a.ts": {"lintel/one-logger": {"count": 2}}})
         self.commit("init")
@@ -72,7 +79,7 @@ class BaselineGuard(unittest.TestCase):
     # eslint-suppressions.json
 
     def test_repo_without_commits_passes(self):
-        fresh = new_repo()
+        fresh = new_repo(self)
         (fresh / "app.py").write_text("import os  # noqa: F401\n")
         self.assertPasses(self.guard(cwd=fresh))
 
@@ -222,7 +229,7 @@ class BaselineGuard(unittest.TestCase):
         self.assertFails(self.guard(), "vitest.config.ts")
 
     def test_moving_the_lintel_submodule_needs_the_owner(self):
-        rules = new_repo()
+        rules = new_repo(self)
         git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
         v1 = git(rules, "rev-parse", "HEAD")
         git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
@@ -498,7 +505,7 @@ class BaselineGuard(unittest.TestCase):
     def guard_with_git_failing_at(self, call, *args, cwd=None, status=128, **env):
         """The guard, with its call-th git invocation failing with `status` and an error message (0: none fails); also
         returns how many git calls it made. Status 1 with a message is an error too, not "no match" or "no such ref"."""
-        bin_dir = Path(tempfile.mkdtemp())
+        bin_dir = temp_dir(self)
         (bin_dir / "git").write_text(FAILING_GIT.format(git=shutil.which("git")))
         (bin_dir / "git").chmod(0o755)
         (bin_dir / "calls").write_text("0\n")
@@ -571,7 +578,7 @@ class BaselineGuard(unittest.TestCase):
         self.assertEveryGitFailureFailsClosed(LINTEL_OWNER="1")
 
     def test_every_git_failure_in_a_repo_without_commits_fails_closed(self):
-        fresh = new_repo()
+        fresh = new_repo(self)
         (fresh / "app.py").write_text("import os  # noqa: F401\n")
         self.assertPasses(self.guard(cwd=fresh))
         self.assertEveryGitFailureFailsClosed(cwd=fresh)
@@ -586,7 +593,7 @@ class BaselineGuard(unittest.TestCase):
         for n in range(3):
             self.write("more.py", f"m = {n}\n")
             self.commit(f"more {n}")
-        shallow = Path(tempfile.mkdtemp()) / "shallow"
+        shallow = temp_dir(self) / "shallow"
         git(self.dir.parent, "clone", "-q", "--depth", "2", "--no-single-branch", f"file://{self.dir}", str(shallow))
         git(shallow, "config", "user.email", "t@t")
         git(shallow, "config", "user.name", "t")
@@ -631,7 +638,7 @@ class BaselineGuard(unittest.TestCase):
         self.assertFails(self.guard(), "app.py: `# noqa: E501` lacks")
 
     def test_a_sha256_repo_judges_root_commits_and_unrelated_merges(self):
-        repo = Path(tempfile.mkdtemp())
+        repo = temp_dir(self)
         git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
         git(repo, "config", "user.email", "t@t")
         git(repo, "config", "user.name", "t")
@@ -757,7 +764,7 @@ class BaselineGuard(unittest.TestCase):
         self.assertIn(f"the remote's tip {'1' * 40} is not in this clone: run `git fetch`", result.stdout)
 
     def test_a_submodule_bump_is_judged_in_range_mode(self):
-        rules = new_repo()
+        rules = new_repo(self)
         git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
         git(rules, "commit", "-q", "--allow-empty", "-m", "v2")
         git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
@@ -770,7 +777,7 @@ class BaselineGuard(unittest.TestCase):
 
 
     def test_submodule_settings_cannot_hide_a_bump_or_search_the_submodule(self):
-        rules = new_repo()
+        rules = new_repo(self)
         (rules / "fixture.py").write_text(f"import os  # noqa: F401  reason=x; {PAST}\n")
         git(rules, "add", "-A")
         git(rules, "commit", "-q", "-m", "v1")
@@ -813,7 +820,7 @@ class BaselineGuard(unittest.TestCase):
                                     PRE_COMMIT_REMOTE_NAME="origin"), "app.py: `# noqa: F401` lacks")
 
     def test_a_diff_setting_for_submodules_cannot_block_an_owner_bump(self):
-        rules = new_repo()
+        rules = new_repo(self)
         git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
         git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
         base = self.commit("pin lintel")
@@ -856,7 +863,7 @@ class BaselineGuard(unittest.TestCase):
 
 
     def test_an_untracked_file_inside_the_lintel_submodule_is_not_a_pin_change(self):
-        rules = new_repo()
+        rules = new_repo(self)
         git(rules, "commit", "-q", "--allow-empty", "-m", "v1")
         git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(rules), ".lint-config")
         self.commit("pin lintel")
