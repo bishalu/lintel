@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# lintel gate hook, written by ./scripts/check --install (lintel gate/hooks/pre-push). Do not edit: the gate requires
+# the installed copy to match the pinned lintel's. It hands git's refs (stdin) and arguments to scripts/check
+# --pre-push. From a checkout without scripts/check it refuses a pushed tip that has one or a commit that removes it
+# (unless LINTEL_OWNER=1), and scans the rest for secrets only. A branch still on a pre-commit-framework scripts/check gets PRE_COMMIT_* set per pushed ref.
+root="$(git rev-parse --show-toplevel)" || exit 1
+refs="$(cat)"
+zero='^0+$'
+if [ -x "$root/scripts/check" ] && [ -f "$root/scripts/check" ]; then
+  if grep -q 'PRE_COMMIT_TO_REF' "$root/scripts/check" && ! grep -q '^# lintel gate stub' "$root/scripts/check"; then
+    while read -r local_ref local_sha remote_ref remote_sha; do
+      [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $zero ]] || continue
+      PRE_COMMIT_FROM_REF="$remote_sha" PRE_COMMIT_TO_REF="$local_sha" PRE_COMMIT_LOCAL_BRANCH="$local_ref" \
+        PRE_COMMIT_REMOTE_BRANCH="$remote_ref" PRE_COMMIT_REMOTE_NAME="${1:-}" PRE_COMMIT_REMOTE_URL="${2:-}" \
+        "$root/scripts/check" --pre-push "$@" < /dev/null || exit 1
+    done <<< "$refs"
+    exit 0
+  fi
+  exec "$root/scripts/check" --pre-push "$@" <<< "$refs"
+fi
+common="$(git rev-parse --path-format=absolute --git-common-dir)" || exit 1
+gitleaks="$(ls "$common"/lintel-tools/gitleaks-*/gitleaks 2>/dev/null | tail -1)"
+while read -r local_ref local_sha _ _; do
+  [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $zero ]] || continue
+  if git cat-file -e "$local_sha:scripts/check" 2>/dev/null; then
+    echo "$local_ref has scripts/check, so its push is gated, but this checkout has none to run. Push it from a worktree on a branch that has scripts/check. See lintel python/README.md#hooks"
+    exit 1
+  fi
+  pushed="$(git rev-list --parents "$local_sha" --not --remotes)" || { echo "Could not list the commits $local_ref pushes (the git error is above)."; exit 1; }
+  while read -r commit parents; do
+    [ -n "$commit" ] && ! git cat-file -e "$commit:scripts/check" 2>/dev/null || continue
+    for parent in $parents; do
+      if git cat-file -e "$parent:scripts/check" 2>/dev/null && [ "${LINTEL_OWNER:-}" != 1 ]; then
+        echo "$(git rev-parse --short "$commit") removes scripts/check, which turns the gate off. That needs the owner (LINTEL_OWNER=1). See lintel python/README.md#hooks"
+        exit 1
+      fi
+    done
+  done <<< "$pushed"
+  [ -x "$gitleaks" ] || { echo "gitleaks is not installed, so $local_ref cannot be scanned for secrets. Run ./scripts/check --install from a gated checkout. See lintel python/README.md#hooks"; exit 1; }
+  echo "secrets in the pushed commits of $local_ref (gitleaks; this checkout has no scripts/check, so nothing else runs)"
+  mkdir -p "$common/lintel-tmp" && scan="$(mktemp -d -p "$common/lintel-tmp")" || exit 1
+  out="$(cd "$scan" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_NO_REPLACE_OBJECTS=1 GIT_DIR="$common" \
+    "$gitleaks" git . --log-opts="--no-color --root --text --no-textconv --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-renames --diff-merges=remerge $local_sha --not --remotes" \
+    --ignore-gitleaks-allow --gitleaks-ignore-path "$scan" --redact -v --no-color --no-banner --log-level error 2>&1)"
+  rc=$?
+  rm -rf "$scan"
+  grep -E '^(RuleID|File|Line|Commit):' <<< "$out"
+  if [ "$rc" -ne 0 ] || grep -qE '^[^ ]+ (ERR|FTL) ' <<< "$out"; then
+    echo "gitleaks found a secret in a pushed commit, or could not scan (exit $rc). Rewrite that commit locally before pushing. See lintel python/README.md#hooks"
+    exit 1
+  fi
+done <<< "$refs"
+exit 0

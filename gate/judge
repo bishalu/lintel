@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# lintel gate judge: the owner checks, run from the lintel the judged commit's parent pinned (the stub extracts it), so
+# a pin bump is judged by the lintel the owner already approved, never by the one it bumps to.
+#
+# Contract (later stubs depend on it, so it only ever grows compatibly):
+#   gate/judge --commit COMMIT     judge COMMIT against its own parents; the commit tier passes the staged snapshot,
+#                                  whose parents are HEAD and any MERGE_HEAD
+#   env LINTEL_REPO                a lintel checkout whose objects hold the commit COMMIT pins
+#   exit 0 pass, 1 refused, 2 could not judge (fails closed)
+# Checks: baseline_guard (baselines, suppressions, lint config incl. lintel.toml and the pin), owner paths
+# (built-in plus lintel.toml's owner_paths, read tolerantly), and that scripts/check and the vendored agent guard are
+# byte-identical to the copies in the lintel COMMIT pins.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[ "${1:-}" = "--commit" ] && [ -n "${2:-}" ] || { echo "Usage: gate/judge --commit COMMIT"; exit 2; }
+commit="$(git rev-parse -q --verify "$2^{commit}")" || { echo "gate/judge: unknown commit $2"; exit 2; }
+rc=0
+python3 -I "$HERE/python/baseline_guard.py" --commit "$commit" || rc=$?
+[ "$rc" -le 1 ] || exit "$rc"
+python3 -I "$HERE/python/owner_paths.py" "$commit" || { r=$?; [ "$r" -le 1 ] || exit "$r"; rc=1; }
+
+# identity: the stub and the vendored guard in COMMIT against the lintel COMMIT pins
+if git cat-file -e "$commit:scripts/check" 2>/dev/null; then
+  pin="$(git rev-parse -q --verify "$commit:.lint-config" 2>/dev/null)" \
+    || { echo "gate/judge: $(git rev-parse --short "$commit") has scripts/check but pins no lintel"; exit 2; }
+  [ -n "${LINTEL_REPO:-}" ] && git -C "$LINTEL_REPO" cat-file -e "$pin^{commit}" 2>/dev/null \
+    || { echo "gate/judge: lintel $pin is not in .lint-config's objects. Run: git -C .lint-config fetch origin"; exit 2; }
+  same() {  # same LABEL PATH_IN_COMMIT PATH_IN_LINTEL FIX
+    if ! cmp -s <(git cat-file blob "$commit:$2" 2>/dev/null) <(git -C "$LINTEL_REPO" cat-file blob "$pin:$3"); then
+      echo "gate/judge: $2 differs from lintel's $3 at the pinned commit. $4"
+      rc=1
+    fi
+  }
+  # A pin bump must name a published lintel release: a v* tag on lintel's origin (.gitmodules' URL in COMMIT), so a
+  # local commit or local tag cannot pass as one. Offline, or when origin cannot be read, it warns and does not fail.
+  bumped=1
+  for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do
+    [ "$(git rev-parse -q --verify "$parent:.lint-config" 2>/dev/null)" != "$pin" ] || bumped=0
+  done
+  if [ "$bumped" = 1 ]; then
+    url="$(git config -f <(git cat-file blob "$commit:.gitmodules" 2>/dev/null) submodule..lint-config.url 2>/dev/null || true)"
+    if [ -z "$url" ]; then
+      echo "gate/judge: $(git rev-parse --short "$commit") pins lintel but .gitmodules names no URL for .lint-config"; rc=1
+    elif tags="$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --tags "$url" 2>/dev/null)"; then
+      if ! awk -v pin="$pin" '$1 == pin && $2 ~ /^refs\/tags\/v[^\/]*(\^\{\})?$/ {found = 1} END {exit !found}' <<< "$tags"; then
+        echo "gate/judge: lintel $pin is not a published lintel release on $url (no v* tag there names it). Pin a released lintel."
+        rc=1
+      fi
+    else
+      echo "gate/judge: warning: could not reach $url, so lintel $pin is not confirmed as a published release (offline: not checked)."
+    fi
+  fi
+  if git -C "$LINTEL_REPO" cat-file -e "$pin:gate/stub-check" 2>/dev/null; then
+    same stub scripts/check gate/stub-check "Restore it: ./scripts/check --sync-guard writes both, or copy .lint-config/gate/stub-check to scripts/check."
+    same guard .claude/hooks/guard_bash.py claude/guard_bash.py "Run: ./scripts/check --sync-guard (and commit it with the pin)."
+  fi
+fi
+exit "$rc"

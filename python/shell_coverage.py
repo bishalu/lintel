@@ -5,11 +5,13 @@ ast-grep picks a file's language by name, not by shebang, so an extensionless sc
 is only linted when its file name is listed under `languageGlobs: bash:` in sgconfig.yml. This fails on any tracked
 extensionless file with a shell shebang that the list does not cover.
 
-Usage: python3 -I .lint-config/python/shell_coverage.py
+Usage: python3 -I .lint-config/python/shell_coverage.py [--rev REV]
+  --rev REV reads the files and sgconfig.yml from commit REV instead of the working tree.
 """
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import re
@@ -37,9 +39,10 @@ DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION}/python/README.md#shel
 
 
 def bash_globs(config: Path) -> list[str]:
-    if not config.exists():
-        return []
-    text = config.read_text(encoding="utf-8")
+    return globs_in(config.read_text(encoding="utf-8")) if config.exists() else []
+
+
+def globs_in(text: str) -> list[str]:
     flow = FLOW_LIST.search(text)
     if flow:
         return [g.strip().strip("'\"") for g in flow.group(1).split(",") if g.strip()]
@@ -64,8 +67,38 @@ def unlisted_scripts() -> list[str]:
     return missing
 
 
+def git_bytes(*args: str) -> bytes:
+    run = subprocess.run(["git", *args], capture_output=True, check=False)
+    if run.returncode != 0:
+        raise ValueError(f"git {' '.join(args)} failed: {run.stderr.decode(errors='replace').strip()}")
+    return run.stdout
+
+
+def unlisted_scripts_at(rev: str) -> list[str]:
+    """unlisted_scripts, reading commit rev: its tracked files, their first lines and its sgconfig.yml."""
+    entries = [e for e in git_bytes("ls-tree", "-r", "-z", rev).decode(errors="surrogateescape").split("\0") if e]
+    blobs = {path: meta.split()[2] for meta, path in (e.split("\t", 1) for e in entries) if meta.split()[1] == "blob"
+             and not meta.startswith("120000")}
+    globs = globs_in(git_bytes("cat-file", "blob", blobs["sgconfig.yml"]).decode()) if "sgconfig.yml" in blobs else []
+    missing = []
+    for name, blob in blobs.items():
+        if Path(name).suffix:
+            continue
+        first = git_bytes("cat-file", "blob", blob)[:256].split(b"\n", 1)[0]
+        if SHELL_SHEBANG.match(first) and not any(fnmatch.fnmatchcase(Path(name).name, g) for g in globs):
+            missing.append(name)
+    return missing
+
+
 def main() -> int:
-    missing = unlisted_scripts()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rev")
+    args = parser.parse_args()
+    try:
+        missing = unlisted_scripts_at(args.rev) if args.rev else unlisted_scripts()
+    except ValueError as error:
+        sys.stdout.write(f"shell-coverage: {error}\n")
+        return 2
     for name in missing:
         sys.stdout.write(f"{name}: shell script that ast-grep skips (no .sh suffix, not in sgconfig.yml "
                          f"languageGlobs.bash). Rename it to {Path(name).name}.sh, or have the owner add "

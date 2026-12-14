@@ -10,19 +10,21 @@ Compares a base ref (default HEAD) with the working tree, or with --head REF:
     `reason=baseline` with no date is accepted from the owner, for the comments an adoption adds.
   - Any tracked suppression whose `until=` date has passed fails, changed or not.
   - Lint config: any change to ruff.toml, eslint.config.*, pyrightconfig.json, .dependency-cruiser.*, .importlinter,
-    knip.json, sgconfig.yml, vite(st).config.*, .pre-commit-config.yaml, .gitmodules, the .lint-config pin,
-    scripts/check (the gate) or .claude/** needs the owner; tsconfig*.json when a strict flag is turned off or the
+    knip.json, sgconfig.yml, vite(st).config.*, .pre-commit-config.yaml, .gitmodules, lintel.toml, the .lint-config
+    pin, scripts/check (the gate) or .claude/** needs the owner; tsconfig*.json when a strict flag is turned off or the
     files it checks change; pyproject.toml when [tool.ruff|pyright|importlinter|lintel|vulture|pytest] changes;
     package.json when a `scripts` entry (the gate's steps) changes.
 The repo owner approves with LINTEL_OWNER=1, and the guard prints everything that approval let through.
 
-A merge is judged only on its own edits and conflict resolutions (class Parents): a file equal to what git's own
-merge of the parents gives is not its change, and suppressions and baseline counts may reach what that merge keeps.
-With --base HEAD during a merge (MERGE_HEAD), each MERGE_HEAD commit is a parent too.
+A merge is judged only on its own edits and conflict resolutions (class Parents, on judged.py): a file equal to what
+git's own merge of the parents gives is not its change, and suppressions and baseline counts may reach what that merge
+keeps. With --base HEAD during a merge (MERGE_HEAD), each MERGE_HEAD commit is a parent too. --commit COMMIT judges
+COMMIT against all of its own parents (the gate's judge passes the staged snapshot, whose parents are HEAD and any
+MERGE_HEAD).
 
 Any git failure stops the guard with exit 2: a change it cannot read is not judged a pass (fails closed).
 
-Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF] | --pre-push]
+Usage: python3 -I .lint-config/python/baseline_guard.py [--base REF [--head REF] | --commit COMMIT | --pre-push]
   --pre-push checks each pushed commit that no remote has yet, against its parents, up to PRE_COMMIT_TO_REF (set by
   the pre-commit framework).
 """
@@ -33,6 +35,7 @@ import argparse
 import codecs
 import datetime
 import functools
+import importlib.util
 import io
 import json
 import os
@@ -43,6 +46,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
+from types import ModuleType
 from typing import TypeVar, cast
 
 HINTS = {
@@ -67,7 +71,7 @@ EXCEPTION = re.compile(r"(?:reason=|--)\s*[^;\s][^;]*;\s*until=\d{4}-\d{2}-\d{2}
 UNTIL = re.compile(r"\buntil=(\d{4}-\d{2}-\d{2})\b")
 LINT_CONFIG = re.compile(r"(?:^|/)(?:\.?ruff\.toml|eslint\.config\.[cm]?[jt]s|pyrightconfig\.json|\.dependency-cruiser"
                          r"\.c?js|\.importlinter|knip\.json|sgconfig\.yml|vite(?:st)?\.config\.[cm]?[jt]s|\.pre-commit-config\.yaml"
-                         r"|\.gitmodules)$"
+                         r"|\.gitmodules|lintel\.toml)$"
                          r"|(?:^|/)\.claude/|^\.lint-config$|^scripts/check$")
 STRICT_TS = ("strict", "noImplicitAny", "strictNullChecks", "noUncheckedIndexedAccess", "exactOptionalPropertyTypes",
              "noImplicitReturns", "noFallthroughCasesInSwitch", "noUnusedLocals", "noUnusedParameters")
@@ -80,6 +84,20 @@ _K = TypeVar("_K")
 
 class GuardError(Exception):
     """The guard cannot read what it must judge; main() reports it and exits 2."""
+
+
+def sibling(name: str) -> ModuleType:
+    """A module beside this file: lintel's scripts run with python3 -I, which keeps their directory off sys.path."""
+    spec = importlib.util.spec_from_file_location(f"lintel_{name}", Path(__file__).resolve().with_name(f"{name}.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"lintel's {name}.py is missing")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+judged = sibling("judged")
 
 
 # LC_ALL=C keeps git's messages in English (gettext ignores LANGUAGE under it), so its `error:` prefix is recognized
@@ -302,27 +320,17 @@ class Parents:
         self.bases, self.head = bases, head
         self.diffs = {base: differences(base, head) for base in bases}
         self.merge_base = bases[0]
-        self.moved: list[dict[str, str]] = [{} for _ in bases]
+        self.moved: list[set[str]] = [set() for _ in bases]
         self.clean: set[str] = set()
         if len(bases) == 1:
             return
-        # exit 1 with no output: no common ancestor (unrelated histories); any other failure raises
-        self.merge_base = git("merge-base", "--octopus", *bases, ok=(0, 1)).strip()
-        if not self.merge_base and git("rev-parse", "--is-shallow-repository").strip() == "true":
-            raise GuardError("no merge base found, and this clone is shallow, so its history may stop before the "
-                             "merge base: run `git fetch --unshallow`, then retry")
-        self.merge_base = self.merge_base or empty_tree()
-        self.moved = [differences(self.merge_base, base) for base in bases]
-        if len(bases) == 2 and self.merge_base != empty_tree():
-            try:  # exit 1: conflicts, listed after the merged tree
-                tree, *conflicted = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", *bases,
-                                        ok=(0, 1)).split("\0")
-            except GuardError as error:
-                raise GuardError(f"{error} (judging a merge needs git 2.38 or later)") from error
-            if not tree:
-                raise GuardError(f"`git merge-tree` printed no merged tree for {' '.join(bases)}")
-            self.clean = {path for moved in self.moved for path in moved} - set(conflicted)
-            self.clean -= differences(tree, head).keys()
+        try:
+            merge = judged.Merge(bases)
+            self.merge_base, self.moved = merge.base, merge.moved
+            if merge.tree is not None:  # head's difference from git's merge, the working tree's included
+                self.clean = merge.clean(head, set(differences(merge.tree, head)))
+        except judged.JudgeError as error:
+            raise GuardError(str(error)) from error
 
     def movers(self, path: str) -> list[str]:
         """The parents that moved path; every parent when none did, as for a commit's single parent."""
@@ -473,12 +481,25 @@ def main() -> int:
         return 2
 
 
+def judge_commit(ref: str) -> int:
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
+    if not is_commit(ref):
+        sys.stdout.write(f"baseline-guard: unknown commit {ref}\n")
+        return 2
+    commit = git("rev-parse", f"{ref}^{{commit}}").strip()
+    parents = git("rev-list", "--parents", "-n1", commit).split()[1:] or [empty_tree()]
+    return report([(parents, commit)], commit)
+
+
 def judge() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--head", help="compare with this ref instead of the working tree")
     parser.add_argument("--pre-push", action="store_true", help="range from PRE_COMMIT_FROM_REF and PRE_COMMIT_TO_REF")
+    parser.add_argument("--commit", help="judge this commit against all of its own parents")
     args = parser.parse_args()
+    if args.commit:
+        return judge_commit(args.commit)
     os.chdir(git("rev-parse", "--show-toplevel").strip())
     # pre-commit names the pushed ref as PRE_COMMIT_TO_REF, or only as PRE_COMMIT_LOCAL_BRANCH when it pushes a root
     # commit ("all files"); HEAD only for a run by hand, which sets neither
@@ -495,14 +516,18 @@ def judge() -> int:
         if not is_commit(ref):
             sys.stdout.write(f"baseline-guard: MERGE_HEAD names an unknown commit {ref}\n")
             return 2
-    comparisons = pushed_commits(head) if args.pre_push else [(parents, head)]
+    return report(pushed_commits(head) if args.pre_push else [(parents, head)], head)
+
+
+def report(comparisons: list[tuple[list[str], str | None]], head: str | None) -> int:
+    """Judge each (parents, commit), then print what failed and what the owner's approval allowed."""
     owner = os.environ.get("LINTEL_OWNER") == "1"
     problems: Findings = []
     owner_items: Findings = []
     for bases, commit in comparisons:
-        judged = Parents(bases, commit)
-        changed_files(judged, commit, problems, owner_items)
-        suppression_changes(judged, commit, problems, owner_items, owner)
+        judging = Parents(bases, commit)
+        changed_files(judging, commit, problems, owner_items)
+        suppression_changes(judging, commit, problems, owner_items, owner)
     expired(head, problems)
     for anchor, item in owner_items:
         if owner:

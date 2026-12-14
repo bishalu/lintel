@@ -3,4 +3,4 @@ ruleDirs:
 testConfigs:
   - testDir: tests/ast-grep
 languageGlobs:
-  bash: [pre-push]
+  bash: [pre-push, pre-commit, check, judge, stub-check]

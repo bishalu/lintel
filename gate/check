@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# lintel gate engine. The repo's scripts/check stub runs it after the owner checks (gate/judge) pass; it is never run
+# by hand. It checks only what is being committed or pushed, in a temporary tree under git's common dir, so it never
+# reads, stashes or rewrites the working tree. Configuration comes from the judged commit's lintel.toml, never the
+# working tree. lintel python/README.md#the-gate
+#   (no argument)    commit tier: the staged snapshot
+#   --pre-push       push tier: each pushed ref (git's refs on stdin; extra arguments are ignored)
+#   --install        hooks, vendored files, pinned tools, the repo's install steps
+#   --sync-guard     copy the pinned lintel's stub and agent guard into the repo
+#   --<command>      a [gate.commands] entry from HEAD's lintel.toml
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_PREFIX
+export GIT_NO_REPLACE_OBJECTS=1  # a replace ref would show git log, gitleaks and lintel other content than is pushed
+LINTEL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+L="$LINTEL/python"
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+RUFF=(uvx --offline -q ruff@0.17.6)
+AST_GREP_PIN=ast-grep-cli==0.51.3
+SHELLCHECK_PIN=shellcheck-py==0.11.0.1
+GITLEAKS_VERSION=8.30.1
+GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+TOOLS="$COMMON/lintel-tools"
+SCRATCH="$COMMON/lintel-tmp"
+ZERO_RE='^0+$'
+EMPTY_TREE="$(git hash-object -t tree /dev/null)"
+GATE_DOCS="AGENTS.md#when-a-check-blocks-you"
+export GIT_AUTHOR_NAME=lintel GIT_AUTHOR_EMAIL=lintel@localhost GIT_COMMITTER_NAME=lintel GIT_COMMITTER_EMAIL=lintel@localhost
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { printf '%s\nSee %s\n' "$1" "$GATE_DOCS"; exit 1; }
+owner() { [ "${LINTEL_OWNER:-}" = 1 ]; }
+
+# Scratch space, removed on any exit.
+TMP=""
+cleanup() {
+  [ -n "$TMP" ] || return 0
+  local wt
+  for wt in "$TMP"/tree*; do
+    if [ -e "$wt/.git" ]; then git worktree remove --force "$wt" >/dev/null 2>&1 || true; fi
+  done
+  rm -rf "$TMP"
+  git worktree prune >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+scratch() { [ -n "$TMP" ] || { mkdir -p "$SCRATCH"; TMP="$(mktemp -d -p "$SCRATCH")"; }; }
+
+# lintel.toml from REV, as GATE_* variables.
+config() {
+  local out
+  out="$(python3 -I "$L/gate_config.py" shell --rev "$1")" || { printf '%s\n' "$out"; fail "Fix lintel.toml (it is owner-gated, so the owner commits the fix)."; }
+  eval "$out"
+  [ "$GATE_CONFIG_FOUND" = 1 ] || echo "No lintel.toml in $(git rev-parse --short "$1"): the gate runs with its defaults."
+}
+
+hooks_path_unset() {
+  [ -z "$(git config core.hooksPath || true)" ] \
+    || fail "core.hooksPath is set, so the hooks in .git/hooks never run. Ask the owner to run: git config --unset core.hooksPath"
+}
+
+hooks_installed() {
+  step "git hooks installed (lintel's, byte for byte)"
+  hooks_path_unset
+  local hook
+  for hook in pre-commit pre-push; do
+    cmp -s "$LINTEL/gate/hooks/$hook" "$(git rev-parse --path-format=absolute --git-path "hooks/$hook")" \
+      || fail "The $hook hook is missing or is not the pinned lintel's, so a commit or push may skip the gate. Run: ./scripts/check --install"
+  done
+}
+
+sync_vendored() {
+  mkdir -p .claude/hooks scripts
+  cmp -s "$LINTEL/claude/guard_bash.py" .claude/hooks/guard_bash.py || {
+    cp "$LINTEL/claude/guard_bash.py" .claude/hooks/guard_bash.py; echo "wrote .claude/hooks/guard_bash.py"; }
+  cmp -s "$LINTEL/gate/stub-check" scripts/check || {
+    cp "$LINTEL/gate/stub-check" scripts/check; echo "wrote scripts/check"; }
+  chmod +x scripts/check
+}
+
+gitleaks_bin() {
+  if command -v gitleaks >/dev/null && [ "$(gitleaks version 2>/dev/null)" = "$GITLEAKS_VERSION" ]; then
+    command -v gitleaks
+  elif [ -x "$TOOLS/gitleaks-$GITLEAKS_VERSION/gitleaks" ]; then
+    echo "$TOOLS/gitleaks-$GITLEAKS_VERSION/gitleaks"
+  else
+    return 1
+  fi
+}
+
+install() {
+  hooks_path_unset
+  local hook path
+  for hook in pre-commit pre-push; do
+    path="$(git rev-parse --path-format=absolute --git-path "hooks/$hook")"
+    if [ -e "$path" ] && ! cmp -s "$LINTEL/gate/hooks/$hook" "$path" && ! grep -qs "scripts/check" "$path"; then
+      fail "$path exists and is not this gate's hook. If it is the pre-commit framework's, the owner runs: pre-commit uninstall. Otherwise move it aside. Then rerun ./scripts/check --install"
+    fi
+  done
+  mkdir -p "$(git rev-parse --path-format=absolute --git-path hooks)"
+  for hook in pre-commit pre-push; do
+    path="$(git rev-parse --path-format=absolute --git-path "hooks/$hook")"
+    cp "$LINTEL/gate/hooks/$hook" "$path" && chmod +x "$path"
+    echo "installed $path"
+  done
+  path="$(git rev-parse --path-format=absolute --git-path hooks/pre-merge-commit)"
+  if [ -e "$path" ] && grep -qs "scripts/check" "$path"; then rm -f "$path"; echo "removed the stale $path"; fi
+  sync_vendored
+  uvx -q ruff@0.17.6 --version
+  uvx -q --from "$AST_GREP_PIN" ast-grep --version
+  uvx -q --from "$SHELLCHECK_PIN" shellcheck --version | sed -n 2p
+  if ! gitleaks_bin >/dev/null; then
+    local asset dir
+    case "$(uname -s)-$(uname -m)" in
+      Linux-x86_64) asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" ;;
+      *) fail "No pinned gitleaks download for $(uname -s)-$(uname -m). Install gitleaks $GITLEAKS_VERSION on PATH." ;;
+    esac
+    dir="$TOOLS/gitleaks-$GITLEAKS_VERSION"; mkdir -p "$dir"
+    curl -fsSL -o "$dir/$asset" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$asset"
+    echo "$GITLEAKS_SHA256  $dir/$asset" | sha256sum -c --quiet - \
+      || { rm -f "$dir/$asset"; fail "The gitleaks download failed its checksum, so it was deleted. Rerun ./scripts/check --install, or install gitleaks $GITLEAKS_VERSION on PATH."; }
+    tar -xzf "$dir/$asset" -C "$dir" gitleaks && rm -f "$dir/$asset"
+  fi
+  "$(gitleaks_bin)" version
+  local tree; tree="$(git write-tree)"
+  config "$tree"
+  python3 -I "$L/gate_config.py" run install --rev "$tree" --wt "$ROOT" || fail "An install step failed (above)."
+  printf '\nInstalled. Commit any vendored file it wrote with LINTEL_OWNER=1 (the owner).\n'
+}
+
+# gitleaks over the commits git log arguments $2 name, with only the rule, file, line and commit of each finding
+# shown. Its config and ignore file are the ones tracked in commit $1 (owner paths), else gitleaks' defaults: never a
+# working-tree file, a file in git's directory or an environment variable. git log is pinned against config and
+# attributes that would hide a diff. A merge shows only what it changed itself (remerge); an octopus, which remerge
+# cannot show, is also scanned against its first parent. A scan gitleaks could not run fails closed.
+LOG_PIN="--no-color --root --text --no-textconv --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-renames"
+leaks() {
+  local ref=$1 commits=$2 out more rc=0 more_rc cfg bin allow=()
+  local -a range
+  read -ra range <<< "$commits"
+  bin="$(gitleaks_bin)" || fail "gitleaks $GITLEAKS_VERSION is not installed, so secrets are not checked. Run: ./scripts/check --install"
+  [ "$GATE_GITLEAKS_INLINE_ALLOW" = 1 ] || allow=(--ignore-gitleaks-allow)
+  scratch; cfg="$(mktemp -d -p "$TMP")"
+  git show "$ref:.gitleaks.toml" > "$cfg/gitleaks.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$cfg/gitleaks.toml"
+  git show "$ref:.gitleaksignore" > "$cfg/.gitleaksignore" 2>/dev/null || : > "$cfg/.gitleaksignore"
+  # An [extend] path would load a file the commit need not hold. gitleaks reads keys case-insensitively, and a dotted
+  # key is a table: compare flattened, lowercased keys.
+  python3 -I -c '
+import sys, tomllib
+def keys(table, prefix=""):
+    for key, value in table.items():
+        key = (prefix + "." + key if prefix else key).lower()
+        yield key
+        if isinstance(value, dict):
+            yield from keys(value, key)
+sys.exit("extend.path" in set(keys(tomllib.load(open(sys.argv[1], "rb")))))' "$cfg/gitleaks.toml" 2>/dev/null \
+    || fail "The committed .gitleaks.toml is not valid TOML or extends a file by path: inline that file's rules."
+  scan() {
+    (cd "$cfg" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$COMMON" "$bin" git . --log-opts="$LOG_PIN $1" \
+      --config "$cfg/gitleaks.toml" --gitleaks-ignore-path "$cfg" "${allow[@]}" --redact -v --no-color --no-banner \
+      --log-level error 2>&1)
+  }
+  out="$(scan "--diff-merges=remerge $commits")" || rc=$?
+  if [ -n "$(git rev-list --min-parents=3 "${range[@]}")" ]; then
+    more="$(scan "--diff-merges=first-parent --min-parents=3 $commits")" || { more_rc=$?; [ "$rc" -ne 0 ] || rc=$more_rc; }
+    out="$out"$'\n'"$more"
+  fi
+  if grep -qE '^[^ ]+ (ERR|FTL) ' <<< "$out" || { [ "$rc" -ne 0 ] && ! grep -q '^RuleID:' <<< "$out"; }; then
+    grep -vE '^(Secret|Match|Fingerprint):' <<< "$out"
+    fail "gitleaks could not scan (exit $rc), so secrets were not checked: fix the error above."
+  fi
+  grep -E '^(RuleID|File|Line|Commit):' <<< "$out" || true
+  return "$rc"
+}
+
+# FILES: the files that differ between two commits, as checked (added, copied, modified or renamed), without the pin.
+changed_files() {
+  local out f
+  out="$(git -c core.quotePath=false diff --name-only --no-renames --diff-filter=ACMR "$1" "$2")" \
+    || fail "Could not list what changed between $1 and $2 (the git error is above)."
+  FILES=()
+  while IFS= read -r f; do [ -z "$f" ] || [ "$f" = .lint-config ] || FILES+=("$f"); done <<< "$out"
+}
+
+# A temporary tree of REV in $WT. worktree: a detached git worktree. export: REV's copies of FILES..., the config
+# files, and an empty stub for every other Python file (imports resolve, nothing else is read).
+tree() {
+  local rev="$1" mode="$2" entry; shift 2
+  scratch; WT="$TMP/tree$RANDOM$RANDOM"
+  if [ "$mode" = worktree ]; then
+    git worktree add -q --detach "$WT" "$rev"
+    rmdir "$WT/.lint-config" 2>/dev/null || rm -rf "$WT/.lint-config"
+  else
+    mkdir -p "$WT"
+    git ls-tree -r -z --name-only "$rev" | python3 -I -c '
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0"):
+    if name.endswith((".py", ".pyi")):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).touch()' "$WT"
+    local have=()
+    git --literal-pathspecs ls-tree -r -z --name-only "$rev" -- "$@" ruff.toml sgconfig.yml .lintel-baseline.json \
+      pyproject.toml lintel.toml > "$TMP/export-list" || fail "Could not list $rev's files (the git error is above)."
+    mapfile -d '' -t have < "$TMP/export-list"
+    [ "${#have[@]}" = 0 ] || git --literal-pathspecs archive "$rev" -- "${have[@]}" | tar -x -C "$WT"
+  fi
+  ln -s "$LINTEL" "$WT/.lint-config"
+  for entry in "${GATE_LINK[@]}"; do
+    if [ -e "$ROOT/$entry" ] && [ ! -e "$WT/$entry" ]; then mkdir -p "$(dirname "$WT/$entry")"; ln -s "$ROOT/$entry" "$WT/$entry"; fi
+  done
+}
+
+# checks BASE HEAD MODE PARENTS FILE...: lintel's file rules on what HEAD changed against BASE, read from $WT.
+# PARENTS: space-separated commits whose copies a fixed finding may not exceed.
+checks() {
+  local base="$1" head="$2" mode="$3" parents="$4"; shift 4
+  local py=() md=() f rc parent_args=()
+  for f in "$@"; do case "$f" in *.py|*.pyi) py+=("$f") ;; *.md) md+=("$f") ;; esac; done
+  if [ "$GATE_RUFF" = 1 ]; then
+    step "ruff (lintel base; baseline: ruff.toml per-file ignores)"
+    if [ ${#py[@]} -gt 0 ]; then
+      rc=0; (cd "$WT" && "${RUFF[@]}" check --no-cache --output-format concise "${py[@]}") || rc=$?
+      [ "$rc" = 0 ] || [ "$rc" = 1 ] || fail "Ruff did not run. Run: ./scripts/check --install"
+      [ "$rc" = 0 ] || fail "Ruff found the problems above. Fix the code; a new ruff.toml entry or a noqa needs the owner."
+    fi
+  fi
+  if [ "$GATE_FILE_BASELINE" = 1 ] && [ $# -gt 0 ]; then
+    step "lintel ast-grep rules, and shellcheck if configured (baseline: .lintel-baseline.json)"
+    for f in $parents; do parent_args+=(--parent-rev "$f"); done
+    python3 -I "$L/file_baseline.py" check --root "$WT" "${GATE_BASELINE_ARGS[@]}" "${parent_args[@]}" "$@" \
+      || fail "Fix the findings above; the baseline only shrinks."
+  fi
+  if [ "$GATE_SHELL_COVERAGE" = 1 ]; then
+    step "shell scripts are all scanned"
+    if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/shell_coverage.py"); else python3 -I "$L/shell_coverage.py" --rev "$head"; fi \
+      || fail "A shell script above is not scanned. Rename it to <name>.sh, or have the owner add its name to languageGlobs.bash in sgconfig.yml."
+  fi
+  case "$GATE_DOC_CHECK" in
+    tree)
+      step "docs: links resolve, CLAUDE.md is @AGENTS.md, AGENTS.md is a map (lintel doc_check)"
+      if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/doc_check.py"); else mapfile -d '' -t md < <(git ls-tree -r -z --name-only "$head" | grep -z '\.md$' || true); python3 -I "$L/doc_check.py" --rev "$head" "${md[@]}"; fi \
+        || fail "Fix the doc named above: point the link at a path or heading that exists, or move detail out of AGENTS.md." ;;
+    changed)
+      step "docs: links in the changed Markdown resolve (lintel doc_check)"
+      [ ${#md[@]} = 0 ] || python3 -I "$L/doc_check.py" --rev "$head" "${md[@]}" \
+        || fail "Fix the doc named above: point the link at a path or heading that exists, or move detail out of AGENTS.md." ;;
+  esac
+}
+
+# steps TIER BASE HEAD FILE...: the repo's configured steps for TIER, in $WT.
+steps() {
+  local tier="$1" base="$2" head="$3" list; shift 3
+  scratch; list="$(mktemp -p "$TMP")"
+  [ $# = 0 ] || printf '%s\0' "$@" > "$list"
+  ROOT="$ROOT" LINTEL="$LINTEL" python3 -I "$L/gate_config.py" run "$tier" --rev "$head" --wt "$WT" --base "$base" \
+    --head "$head" --changed-from "$list" || fail "A repo step failed (above)."
+}
+
+# BASES: the commits to judge TIP against (judged.py REF TIP 'COMMIT PARENT...'...), so a merge is judged only on its
+# own edits.
+judged() {
+  local out
+  out="$(python3 -I "$L/judged.py" "$@")" \
+    || fail "Could not work out what this merge changes itself. Fix the git error above (often a missing parent commit: git fetch), then retry."
+  mapfile -t BASES <<< "$out"
+}
+
+commit_tier() {
+  git rev-parse --verify -q HEAD >/dev/null || { echo "No commits yet: nothing to compare against."; exit 0; }
+  local tree snapshot parents=(-p HEAD) heads=() i base
+  tree="$(git write-tree)"
+  local merge_head; merge_head="$(git rev-parse --git-path MERGE_HEAD)"
+  if [ -f "$merge_head" ]; then mapfile -t heads < "$merge_head"; for i in "${heads[@]}"; do parents+=(-p "$i"); done; fi
+  snapshot="$(git commit-tree "$tree" "${parents[@]}" -m "lintel: the staged snapshot")"
+  unset GIT_INDEX_FILE
+  config "$snapshot"
+  hooks_installed
+  BASES=("$(git rev-parse HEAD)")
+  if [ ${#heads[@]} -gt 0 ]; then judged HEAD "$snapshot" "$snapshot $(git rev-parse HEAD) ${heads[*]}"; fi
+  step "secrets in the staged changes (gitleaks)"
+  leaks "$snapshot" "--no-walk $snapshot" || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git."
+  changed_files HEAD "$snapshot"
+  tree "$snapshot" "$GATE_COMMIT_TREE" "${FILES[@]}"
+  for base in "${BASES[@]}"; do
+    changed_files "$base" "$snapshot"
+    checks "$base" "$snapshot" "$GATE_COMMIT_TREE" "$(git rev-parse HEAD) ${heads[*]}" "${FILES[@]}"
+  done
+  changed_files HEAD "$snapshot"
+  steps commit HEAD "$snapshot" "${FILES[@]}"
+  printf '\nAll checks passed.\n'
+}
+
+# gated_commit COMMIT: COMMIT has scripts/check, or removes it from a parent that had it.
+gated_commit() {
+  local c list
+  list="$(git rev-list --parents -n1 "$1")" || fail "Could not read the parents of $1 (the git error is above)."
+  for c in $list; do git cat-file -e "$c:scripts/check" 2>/dev/null && return 0; done
+  return 1
+}
+
+push_tier() {
+  local refs="" pushed=0 local_ref local_sha remote_ref remote_sha range new base commit gated pregate target word
+  local pin references out
+  [ -t 0 ] || refs="$(cat)"
+  [ -n "$refs" ] || refs="HEAD $(git rev-parse HEAD) HEAD 0000000000000000000000000000000000000000"
+  while read -r local_ref local_sha remote_ref remote_sha <&3; do
+    [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $ZERO_RE ]] || continue
+    out="$(git rev-list --topo-order "$local_sha" --not --remotes)" \
+      || fail "Could not list the commits $local_ref pushes (the git error is above). Often: git fetch, then retry."
+    [ -n "$out" ] || continue
+    mapfile -t range <<< "$out"
+    pushed=1
+    new="${range[-1]}"  # the oldest by ancestry, not by date
+    base="$(git rev-parse -q --verify "$new^" || echo "$EMPTY_TREE")"
+    gated=0; pregate=()
+    for commit in "${range[@]}"; do
+      if gated_commit "$commit"; then gated=1; else pregate+=("$commit"); fi
+    done
+    config "$local_sha"
+    if [ "$gated" = 0 ]; then
+      step "secrets in the pushed commits of $local_ref (gitleaks; no pushed commit has the gate)"
+      leaks "$local_sha" "$local_sha --not --remotes" || fail "gitleaks found a secret in a pushed commit. Rewrite that commit locally before pushing."
+      echo "$(git rev-parse --short "$local_sha") has no scripts/check, so only the secret scan ran."; continue
+    fi
+    if [ ${#pregate[@]} -gt 0 ]; then
+      word=commits; [ ${#pregate[@]} = 1 ] && word=commit
+      target="$remote_ref"
+      if [ "$target" = HEAD ] || { ! [[ "$remote_sha" =~ $ZERO_RE ]] && ! git merge-base --is-ancestor "$remote_sha" "${pregate[0]}" 2>/dev/null; }; then
+        target="refs/heads/pregate/$(git rev-parse --short "${pregate[0]}")"
+      fi
+      fail "This push carries ${#pregate[@]} $word from before the gate (no scripts/check), which the gate would judge as new. Push them first, ungated: git push ${1:-origin} ${pregate[0]}:$target, then push again."
+    fi
+    hooks_installed
+    step "secrets in the pushed commits of $local_ref (gitleaks)"
+    leaks "$local_sha" "$local_sha --not --remotes" || fail "gitleaks found a secret in a pushed commit. Rewrite that commit locally before pushing."
+    if ! git cat-file -e "$local_sha:scripts/check" 2>/dev/null; then
+      echo "$(git rev-parse --short "$local_sha") has no scripts/check, so it is not gated."; continue
+    fi
+    pin="$(git rev-parse -q --verify "$local_sha:.lint-config" || true)"
+    [ "$pin" = "$(git -C "$LINTEL" rev-parse HEAD 2>/dev/null)" ] \
+      || fail "$local_ref pins lintel ${pin:-(none)}, but this checkout runs $(git -C "$LINTEL" rev-parse --short HEAD), so its rules are not the ones it pins. Push it from a checkout of that branch: git worktree add ../push-tmp $local_ref && git -C ../push-tmp submodule update --init .lint-config && git -C ../push-tmp push."
+    BASES=("$base")
+    if [ -n "$(git rev-list --min-parents=2 "$local_sha" --not --remotes)" ]; then
+      out="$(git rev-list --parents "$local_sha" --not --remotes)" \
+        || fail "Could not list the commits $local_ref pushes (the git error is above)."
+      mapfile -t pushed_commits <<< "$out"
+      judged "$base" "$local_sha" "${pushed_commits[@]}"
+    fi
+    # findings are held to the range's base and to what its merges brought in from outside the range
+    references="$(git rev-parse -q --verify "$base^{commit}" || true) $(git rev-list --merges --parents "$local_sha" --not --remotes | cut -d' ' -f2- | tr ' ' '\n' | grep -vxF -f <(printf '%s\n' "${range[@]}") | tr '\n' ' ' || true)"
+    tree "$local_sha" worktree
+    for commit in "${BASES[@]}"; do
+      changed_files "$commit" "$local_sha"
+      checks "$commit" "$local_sha" worktree "$references" "${FILES[@]}"
+    done
+    changed_files "$base" "$local_sha"
+    steps push "$base" "$local_sha" "${FILES[@]}"
+    cleanup; TMP=""
+  done 3<<< "$refs"
+  [ "$pushed" = 1 ] || echo "Nothing new to push."
+  printf '\nAll checks passed.\n'
+}
+
+case "${1:-}" in
+  "") commit_tier ;;
+  --pre-push) shift; push_tier "$@" ;;
+  --install) install ;;
+  --sync-guard) sync_vendored; echo "Commit them with the pin, as the owner (LINTEL_OWNER=1)." ;;
+  --help|-h) sed -n '2,11p' "$0" ;;
+  --*)
+    config HEAD
+    name="${1#--}"; shift
+    python3 -I "$L/gate_config.py" run "$name" --rev HEAD --wt "$ROOT" -- "$@" ;;
+  *) echo "Usage: ./scripts/check [--pre-push | --install | --sync-guard | --<command>]"; exit 2 ;;
+esac

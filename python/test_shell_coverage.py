@@ -56,6 +56,21 @@ class ShellCoverageTest(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
 
+    def test_rev_mode_reads_the_commit(self) -> None:
+        self.write("scripts/launch", "#!/usr/bin/env bash\necho hi\n")
+        tree = subprocess.run(["git", "write-tree"], cwd=self.repo, capture_output=True, text=True, check=True)
+        (self.repo / "scripts" / "launch").write_text("not a script\n")
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--rev", tree.stdout.strip()], cwd=self.repo,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("scripts/launch", result.stdout)
+        self.write("sgconfig.yml", "ruleDirs:\n  - .lint-config/rules\nlanguageGlobs:\n  bash: [check, launch]\n")
+        tree = subprocess.run(["git", "write-tree"], cwd=self.repo, capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--rev", tree.stdout.strip()], cwd=self.repo,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+
 
 if __name__ == "__main__":
     unittest.main()

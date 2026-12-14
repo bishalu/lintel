@@ -83,6 +83,48 @@ class DocCheckTest(unittest.TestCase):
         result = run(self.repo)
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def snapshot(self) -> str:
+        tree = subprocess.run(["git", "write-tree"], cwd=self.repo, capture_output=True, text=True, check=True)
+        return tree.stdout.strip()
+
+    def changed(self, rev: str, *files: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), "--rev", rev, *files], cwd=self.repo,
+                              capture_output=True, text=True, check=False)
+
+    def test_changed_mode_checks_only_the_given_files(self) -> None:
+        self.write("docs/old.md", "[dead](gone.md)\n")
+        self.write("docs/new.md", "[ok](architecture.md#layers) [dead](missing.md)\n")
+        rev = self.snapshot()
+        result = self.changed(rev, "docs/new.md")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("docs/new.md:1: link to missing.md: no such file", result.stdout)
+        self.assertNotIn("gone.md", result.stdout)
+        self.assertEqual(self.changed(rev, "docs/architecture.md").returncode, 0)
+
+    def test_changed_mode_reads_the_commit_not_the_working_tree(self) -> None:
+        self.write("docs/new.md", "[soon](later.md) and [anchor](architecture.md#nowhere)\n")
+        rev = self.snapshot()
+        (self.repo / "docs" / "later.md").write_text("# Later\n")
+        result = self.changed(rev, "docs/new.md")
+        self.assertIn("link to later.md: no such file", result.stdout)
+        self.assertIn("no heading for #nowhere", result.stdout)
+
+    def test_changed_mode_applies_the_agents_budget_and_claude_import(self) -> None:
+        self.write("AGENTS.md", "# AGENTS.md\n" + "line\n" * 101)
+        self.write("CLAUDE.md", "Read AGENTS.md\n")
+        result = self.changed(self.snapshot(), "AGENTS.md", "CLAUDE.md")
+        self.assertIn("AGENTS.md has 102 lines", result.stdout)
+        self.assertIn("CLAUDE.md must contain only `@AGENTS.md`", result.stdout)
+
+    def test_changed_mode_accepts_a_link_to_the_repo_root(self) -> None:
+        self.write("docs/up.md", "[home](..) and [also](../)\n")
+        result = self.changed(self.snapshot(), "docs/up.md")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_changed_mode_fails_closed_on_an_unknown_commit(self) -> None:
+        self.assertEqual(self.changed("f" * 40, "AGENTS.md").returncode, 2)
+
+
 
 if __name__ == "__main__":
     unittest.main()
