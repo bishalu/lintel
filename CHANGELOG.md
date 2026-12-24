@@ -3,11 +3,13 @@
 ## 0.3.1 - 2026-12-23
 
 - `./scripts/check --install` fetches lintel when `.lint-config` is empty, as it is in a fresh clone or linked
-  worktree. Before, git answered for the parent repo there, so the stub skipped the fetch and refused. It never touches
-  a `.lint-config` that holds files.
+  worktree (one whose main worktree has a clean lintel at the pin still uses that). Before, git answered for the parent
+  repo there, so the stub skipped the fetch and refused. It never touches a `.lint-config` that holds files.
 - The pre-push hook gives an older `scripts/check` that names `PRE_COMMIT_TO_REF` each pushed ref on stdin as well as
   in `PRE_COMMIT_*`. Before, a v0.2-era gate, which reads stdin, fell back to HEAD, so pushing another branch checked
-  the wrong commits. The hook body changed: rerun `./scripts/check --install` in each clone.
+  the wrong commits. The hook body changed: rerun `./scripts/check --install` in each clone, from a branch that pins
+  v0.3.1. Branches there that still pin v0.3.0 are then refused until they merge the bump; running `--install` from
+  one of them puts the v0.3.0 hooks back and blocks the others.
 - The agent guard reads the directory of `npm --prefix DIR` (and `npm -C DIR`), so `npm --prefix DIR run check` is
   denied while `LINTEL_OWNER` is inherited.
 - A bump from a v0.2.x pin must name a published release too. v0.2.x has no judge to check it, so the stub does.

@@ -272,6 +272,14 @@ class Gate(unittest.TestCase):
                             "Installed")
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=linked / ".lint-config"), self.v1)
 
+    def test_install_in_a_linked_worktree_uses_the_main_worktrees_clean_lintel(self):
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        self.assertAccepted(self.check("--install", cwd=linked, PATH=f"{self.fake_uvx()}:{self.env['PATH']}"),
+                            "Installed")
+        self.assertEqual(list((linked / ".lint-config").iterdir()), [])
+        self.git("worktree", "remove", str(linked))  # git refuses to remove one with a submodule checked out
+
     def test_install_never_overwrites_a_lint_config_that_holds_files(self):
         clone = self.tmp / "clone"
         self.git("clone", "-q", str(self.dir), str(clone))

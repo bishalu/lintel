@@ -31,18 +31,17 @@ pinned_lintel() {
 pin="$(git ls-files -s -- .lint-config | awk '$1 == "160000" {print $2}')"
 [ -n "$pin" ] || die "This checkout pins no lintel (.lint-config is not a submodule in the index). Run: git submodule add https://github.com/bishalu/lintel .lint-config" upgrading-lintel
 LINTEL="$ROOT/.lint-config"
-# --install fetches lintel only into a missing or empty .lint-config, so it never touches one that holds anything.
-# (Asking git is no test: in an empty .lint-config it answers for this repo.) A failed fetch, offline say, may still
-# find the main worktree's lintel below.
+main_lintel="$(dirname "$COMMON")/.lint-config"
+# --install fetches lintel only into a missing or empty .lint-config, so it never touches one that holds anything, and
+# only when the main worktree's cannot serve. (Asking git is no test: in an empty .lint-config it answers for this repo.)
 unfetched() {
   local held
   [ ! -L "$1" ] && { [ ! -e "$1" ] || { [ -d "$1" ] && held="$(ls -A "$1")" && [ -z "$held" ]; }; }
 }
-if [ "${1:-}" = "--install" ] && unfetched "$LINTEL"; then
-  git submodule update --init .lint-config || echo "Could not fetch lintel into .lint-config (the git error is above)."
+if [ "${1:-}" = "--install" ] && unfetched "$LINTEL" && ! pinned_lintel "$main_lintel" "$pin"; then
+  git submodule update --init .lint-config
 fi
 if ! pinned_lintel "$LINTEL" "$pin"; then
-  main_lintel="$(dirname "$COMMON")/.lint-config"
   if [ -n "$(ls -A "$LINTEL" 2>/dev/null)" ] || ! pinned_lintel "$main_lintel" "$pin"; then
     die "lintel in .lint-config has edits, is not at the commit this checkout pins ($pin), or is missing, so its rules are not the approved ones. Run: git submodule update --init .lint-config (to upgrade lintel, check out the new commit there and stage .lint-config, as the owner)." upgrading-lintel
   fi

@@ -31,7 +31,8 @@ What runs, in order:
 1. The stub finds lintel: the checkout's `.lint-config` if it is a clean checkout of the pinned commit, else, in a
    linked worktree whose own submodule is empty, the main worktree's when that is a clean checkout of the same commit.
    Anything else fails and names `git submodule update --init .lint-config`. `--install` runs that command itself when
-   `.lint-config` is missing or empty, and never touches one that holds files.
+   `.lint-config` is missing or empty and there is no such main worktree's lintel, and never touches one that holds
+   files.
 2. The stub runs [the judge](#the-judge) from the lintel the base commit pinned: HEAD in the commit tier, each pushed
    commit's parent in the push tier.
 3. The stub hands over to the pinned lintel's engine, [`gate/check`](../gate/check), which reads `lintel.toml` from
@@ -114,7 +115,9 @@ judged, and turning the gate off needs the owner. A push from an ungated checkou
 from a worktree of that branch) and scans the rest for secrets. An older `scripts/check` that names
 `PRE_COMMIT_TO_REF` runs once per pushed ref, with that ref both in `PRE_COMMIT_*` (for pre-commit-framework gates) and
 on stdin (for v0.2-era gates). The gate fails until the installed hooks match the pinned lintel's and `core.hooksPath`
-is unset.
+is unset. Every branch of a clone shares the hooks, so when a release changes them (see the changelog), branches that pin
+another release are refused until they merge the bump. Do not run `--install` from such a branch: it puts the old hooks
+back and blocks the others.
 
 ### Upgrading lintel
 The pin is `.lint-config`, and it must be a clean checkout of the commit the index pins (`git submodule update --init
