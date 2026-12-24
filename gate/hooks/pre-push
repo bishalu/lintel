@@ -2,7 +2,9 @@
 # lintel gate hook, written by ./scripts/check --install (lintel gate/hooks/pre-push). Do not edit: the gate requires
 # the installed copy to match the pinned lintel's. It hands git's refs (stdin) and arguments to scripts/check
 # --pre-push. From a checkout without scripts/check it refuses a pushed tip that has one or a commit that removes it
-# (unless LINTEL_OWNER=1), and scans the rest for secrets only. A branch still on a pre-commit-framework scripts/check gets PRE_COMMIT_* set per pushed ref.
+# (unless LINTEL_OWNER=1), and scans the rest for secrets only. An older scripts/check that names PRE_COMMIT_TO_REF runs
+# once per pushed ref, with that ref in PRE_COMMIT_* (the pre-commit framework's gates read those) and on stdin
+# (v0.2-era gates read that).
 root="$(git rev-parse --show-toplevel)" || exit 1
 refs="$(cat)"
 zero='^0+$'
@@ -12,7 +14,7 @@ if [ -x "$root/scripts/check" ] && [ -f "$root/scripts/check" ]; then
       [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $zero ]] || continue
       PRE_COMMIT_FROM_REF="$remote_sha" PRE_COMMIT_TO_REF="$local_sha" PRE_COMMIT_LOCAL_BRANCH="$local_ref" \
         PRE_COMMIT_REMOTE_BRANCH="$remote_ref" PRE_COMMIT_REMOTE_NAME="${1:-}" PRE_COMMIT_REMOTE_URL="${2:-}" \
-        "$root/scripts/check" --pre-push "$@" < /dev/null || exit 1
+        "$root/scripts/check" --pre-push "$@" <<< "$local_ref $local_sha $remote_ref $remote_sha" || exit 1
     done <<< "$refs"
     exit 0
   fi
