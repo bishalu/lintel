@@ -253,6 +253,43 @@ class Gate(unittest.TestCase):
         self.write("c.py", "z = 3\n", cwd=linked)
         self.assertRefused(self.commit(cwd=linked), "git submodule update --init .lint-config")
 
+    def test_install_fetches_lintel_into_an_empty_or_missing_directory(self):
+        fakes = f"{self.fake_uvx()}:{self.env['PATH']}"
+        for state in ("empty", "missing"):
+            with self.subTest(state):
+                clone = self.tmp / f"clone-{state}"
+                self.git("clone", "-q", str(self.dir), str(clone))  # leaves .lint-config an empty directory
+                if state == "missing":
+                    (clone / ".lint-config").rmdir()
+                self.assertAccepted(self.check("--install", cwd=clone, PATH=fakes), "Installed")
+                self.assertEqual(self.git("rev-parse", "HEAD", cwd=clone / ".lint-config"), self.v1)
+
+    def test_install_fetches_lintel_into_a_fresh_linked_worktree(self):
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        self.write(".lint-config/python/judged.py", "# edited\n")  # so the main worktree's cannot stand in
+        self.assertAccepted(self.check("--install", cwd=linked, PATH=f"{self.fake_uvx()}:{self.env['PATH']}"),
+                            "Installed")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=linked / ".lint-config"), self.v1)
+
+    def test_install_in_a_linked_worktree_uses_the_main_worktrees_clean_lintel(self):
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        self.assertAccepted(self.check("--install", cwd=linked, PATH=f"{self.fake_uvx()}:{self.env['PATH']}"),
+                            "Installed")
+        self.assertEqual(list((linked / ".lint-config").iterdir()), [])
+        self.git("worktree", "remove", str(linked))  # git refuses to remove one with a submodule checked out
+
+    def test_install_never_overwrites_a_lint_config_that_holds_files(self):
+        clone = self.tmp / "clone"
+        self.git("clone", "-q", str(self.dir), str(clone))
+        self.write(".lint-config/notes.txt", "mine\n", cwd=clone)
+        self.assertRefused(self.check("--install", cwd=clone), "git submodule update --init .lint-config")
+        self.assertEqual([p.name for p in (clone / ".lint-config").iterdir()], ["notes.txt"])
+        self.write(".lint-config/python/judged.py", "# edited\n")
+        self.assertRefused(self.check("--install"), "has edits")
+        self.assertEqual((self.dir / ".lint-config/python/judged.py").read_text(), "# edited\n")
+
     def test_an_edited_or_moved_lintel_is_refused(self):
         self.write(".lint-config/python/judged.py", "# edited\n")
         self.write("b.py", "y = 2\n")
@@ -290,7 +327,8 @@ class Gate(unittest.TestCase):
         self.write("lintel.toml", CONFIG + "newkey = 1\n")
         self.assertAccepted(self.commit("bump with the new key", LINTEL_OWNER="1"), "All checks passed")
 
-    def test_a_base_pin_from_v0_2_runs_only_its_baseline_guard_and_needs_the_owner(self):
+    def migrate_from_v0_2(self, release):
+        """Commit a repo's move from a v0.2 pin to self.v1, which its lintel origin publishes only if RELEASE."""
         old = self.tmp / "old-lintel"
         old.mkdir()
         self.git("init", "-q", cwd=old)
@@ -308,15 +346,32 @@ class Gate(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "v0.2 era", cwd=repo)
         self.git("-C", ".lint-config", "fetch", "-q", str(self.lintel), "refs/tags/v0.3.0", cwd=repo)
         self.git("-C", ".lint-config", "checkout", "-q", self.v1, cwd=repo)
+        if release:
+            self.git("fetch", "-q", str(self.lintel), "refs/tags/v0.3.0:refs/tags/v0.3.0", cwd=old)
         (repo / "scripts").mkdir()
         shutil.copy2(self.lintel / "gate" / "stub-check", repo / "scripts" / "check")
         (repo / ".claude" / "hooks").mkdir(parents=True)
         shutil.copy2(self.lintel / "claude" / "guard_bash.py", repo / ".claude" / "hooks" / "guard_bash.py")
+        self.write("sgconfig.yml", "ruleDirs:\n  - .lint-config/rules\nlanguageGlobs:\n  bash: [check]\n", cwd=repo)
         self.write("lintel.toml", CONFIG, cwd=repo)
         self.install_hooks(repo)
         self.git("add", "-A", cwd=repo)
-        result = self.run_git("commit", "-q", "-m", "migrate", cwd=repo)
-        self.assertIn("v0.2 guard ran", result.stdout + result.stderr)
+        return repo
+
+    def test_a_base_pin_from_v0_2_runs_its_baseline_guard_and_the_release_check(self):
+        repo = self.migrate_from_v0_2(release=True)
+        self.assertAccepted(self.run_git("commit", "-q", "-m", "migrate", cwd=repo), "v0.2 guard ran",
+                            "All checks passed")
+
+    def test_a_bump_from_v0_2_to_an_unpublished_lintel_is_refused(self):
+        repo = self.migrate_from_v0_2(release=False)
+        self.git("-C", ".lint-config", "tag", "v9.9.9", cwd=repo)  # a local tag does not make it a release
+        self.assertRefused(self.run_git("commit", "-q", "-m", "migrate", LINTEL_OWNER="1", cwd=repo), "v0.2 guard ran",
+                           "not a published lintel release")
+        self.git("config", "-f", ".gitmodules", "submodule..lint-config.url", str(self.tmp / "offline"), cwd=repo)
+        self.git("add", ".gitmodules", cwd=repo)
+        self.assertAccepted(self.run_git("commit", "-q", "-m", "offline", LINTEL_OWNER="1", cwd=repo),
+                            "could not reach")
 
     def test_a_base_pin_from_v0_3_without_a_judge_fails_closed(self):
         self.bump(lambda d: (d / "gate" / "judge").unlink(), tag="v0.3.1")
@@ -539,6 +594,23 @@ class Gate(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         result = self.push("main")
         self.assertAccepted(result, f"to={head} from={ZERO}")
+
+    def test_a_new_hook_hands_each_ref_to_an_old_gate_that_reads_stdin(self):
+        """A v0.2-era gate names PRE_COMMIT_TO_REF (it sets it for the baseline guard) but reads git's refs on stdin,
+        and falls back to HEAD without them."""
+        self.write("scripts/check", '#!/usr/bin/env bash\nrefs="$(cat)"\n[ -n "$refs" ] || refs="HEAD $(git rev-parse '
+                   'HEAD) HEAD 0"\nwhile read -r _ sha _ old; do PRE_COMMIT_TO_REF="$sha"; echo "judged=$sha old=$old"; '
+                   'done <<< "$refs"\n')
+        (self.dir / "scripts" / "check").chmod(0o755)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "old gate")
+        shas = []
+        for branch in ("one", "two"):
+            self.git("checkout", "-q", "-b", branch, "main")
+            self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", branch)
+            shas.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        self.assertAccepted(self.push("one", "two"), *(f"judged={sha} old={ZERO}" for sha in shas))
 
     def test_install_refuses_a_foreign_hook_and_replaces_its_own(self):
         hook = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"))

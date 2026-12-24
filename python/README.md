@@ -30,7 +30,9 @@ tools and runs the repo's install steps; `--sync-guard` rewrites only the vendor
 What runs, in order:
 1. The stub finds lintel: the checkout's `.lint-config` if it is a clean checkout of the pinned commit, else, in a
    linked worktree whose own submodule is empty, the main worktree's when that is a clean checkout of the same commit.
-   Anything else fails and names `git submodule update --init .lint-config`.
+   Anything else fails and names `git submodule update --init .lint-config`. `--install` runs that command itself when
+   `.lint-config` is missing or empty and there is no such main worktree's lintel, and never touches one that holds
+   files.
 2. The stub runs [the judge](#the-judge) from the lintel the base commit pinned: HEAD in the commit tier, each pushed
    commit's parent in the push tier.
 3. The stub hands over to the pinned lintel's engine, [`gate/check`](../gate/check), which reads `lintel.toml` from
@@ -54,7 +56,8 @@ guard must re-vendor it in the same commit (`./scripts/check --sync-guard`). A p
 release (a `v*` tag on the `.gitmodules` URL, read with `git ls-remote`); when that URL cannot be reached it warns and
 does not fail. The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
 and runs it before anything from the new pin, so a pin bump is judged by the lintel the owner already approved. A
-base pin from v0.2.x has no judge; the stub runs only its `baseline_guard.py`, which owner-gates the bump itself.
+base pin from v0.2.x has no judge; the stub runs its `baseline_guard.py`, which owner-gates the bump itself, and the
+same published-release check.
 
 ### lintel.toml
 Read with [`gate_config.py`](gate_config.py), whose docstring is the schema. Unknown keys and wrong types fail and name
@@ -109,9 +112,12 @@ strings) and `deny(reason)`. Its tests run as a configured step.
 has no `scripts/check` commits ungated; a deleted or non-executable `scripts/check` on a gated branch blocks the
 commit (`git checkout HEAD -- scripts/check`). A pushed commit that removes `scripts/check` (a revert of the adoption, say) is still
 judged, and turning the gate off needs the owner. A push from an ungated checkout refuses a tip that has the gate (push it
-from a worktree of that branch) and scans the rest for secrets. A branch still on a pre-commit-framework
-`scripts/check` gets `PRE_COMMIT_*` set per pushed ref. The gate fails until the installed hooks match the pinned
-lintel's and `core.hooksPath` is unset.
+from a worktree of that branch) and scans the rest for secrets. An older `scripts/check` that names
+`PRE_COMMIT_TO_REF` runs once per pushed ref, with that ref both in `PRE_COMMIT_*` (for pre-commit-framework gates) and
+on stdin (for v0.2-era gates). The gate fails until the installed hooks match the pinned lintel's and `core.hooksPath`
+is unset. Every branch of a clone shares the hooks, so when a release changes them (see the changelog), branches that pin
+another release are refused until they merge the bump. Do not run `--install` from such a branch: it puts the old hooks
+back and blocks the others.
 
 ### Upgrading lintel
 The pin is `.lint-config`, and it must be a clean checkout of the commit the index pins (`git submodule update --init
