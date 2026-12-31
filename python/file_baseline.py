@@ -5,12 +5,12 @@ by file and rule by rule, against .lintel-baseline.json.
 The baseline is {file: {rule: count}}: what each file had when lintel was adopted. Rules are ast-grep rule ids at
 error severity (validate-external-data) and, with --shellcheck, shellcheck codes at warning or above (SC2034).
 Nothing is suppressed inline, so source files stay untouched. The baseline is an owner path: changing it needs
-LINTEL_OWNER=1 (python/README.md#owner-paths), so it never grows without the owner.
+LINTEL_OWNER=1 (docs/gate.md#owner-paths), so it never grows without the owner.
 
   check FILE...   fail when a file has more findings of a rule than the baseline allows, or, given the commit's
                   parents (--parent-rev REV, once per parent), more than any parent had while under the baseline:
                   a fixed finding may not come back. LINTEL_OWNER=1 allows up to the baseline. Fewer findings than
-                  the baseline pass and print the `prune` command.
+                  the baseline pass and print the `prune` command. A FILE that is not there could not be checked: exit 2
   prune FILE...   lower the baseline to what FILE... have now; it never raises a count
   write           rescan every tracked file and rewrite the baseline; needs LINTEL_OWNER=1
 
@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -101,37 +102,54 @@ class Scanner(NamedTuple):
         return [p for p in paths if not p.startswith((*ALWAYS_SKIP, *self.skip)) and (root / p).is_file()
                 and not (root / p).is_symlink()]
 
-    def scan(self, root: Path, paths: Sequence[str], config: Path | None = None) -> Found:
-        """The line numbers of each (file, rule) finding under root. config: the sgconfig.yml to use, else root's."""
+    def scan(self, root: Path, paths: Sequence[str], settings: Path | None = None) -> Found:
+        """The line numbers of each (file, rule) finding under root. settings: the tree whose sgconfig.yml and
+        .shellcheckrc files to use, else root."""
         paths = self.scannable(root, paths)
         found: Found = {}
         if not paths:
             return found
         findings: list[Finding] = []
-        config = config or root / "sgconfig.yml"
+        settings = settings or root
+        config = settings / "sgconfig.yml"
         if not config.is_file():
-            raise ToolError(f"no sgconfig.yml in {root}, so lintel's ast-grep rules cannot run")
-        for line in run([*AST_GREP, "scan", "-c", str(config), "--json=stream", *paths], root, "ast-grep").splitlines():
+            raise ToolError(f"no sgconfig.yml in {settings}, so lintel's ast-grep rules cannot run")
+        scan = [*AST_GREP, "scan", "-c", str(config), "--json=stream", "--", *paths]
+        for line in run(scan, root, "ast-grep").splitlines():
             try:
                 finding = Finding.validate_python(json.loads(line))
             except json.JSONDecodeError as error:
                 raise ToolError(f"unexpected ast-grep output; is {AST_GREP_PIN} installed? {INSTALL}") from error
             if finding:
                 findings.append(finding)
-        shell = [p for p in paths if is_shell(root, p)] if self.shellcheck else []
-        if shell:
-            output = run([*SHELLCHECK, "-f", "json1", *shell], root, "shellcheck") or "{}"
+        shell: dict[tuple[str, ...], list[str]] = {}
+        for path in [p for p in paths if is_shell(root, p)] if self.shellcheck else []:
+            shell.setdefault(shellcheck_config(settings, path), []).append(path)
+        for flags, scripts in shell.items():
+            output = run([*SHELLCHECK, *flags, "-f", "json1", "--", *scripts], root, "shellcheck") or "{}"
             try:
                 findings += ShellcheckReport.validate_python(json.loads(output))
             except json.JSONDecodeError as error:
                 raise ToolError(f"unexpected shellcheck output; is {SHELLCHECK_PIN} installed? {INSTALL}") from error
+        if unasked := {f.file for f in findings} - set(paths):
+            raise ToolError(f"findings for files that were not listed: {', '.join(sorted(map(repr, unasked)))}")
         for f in findings:
             found.setdefault((f.file, f.rule), []).append(f.line)
         return found
 
 
+def shellcheck_config(root: Path, path: str) -> tuple[str, ...]:
+    """The flags that hold shellcheck to the nearest .shellcheckrc at or above path within root. By itself it looks on
+    upwards, past the gate's temporary tree into the checkout, and then in the home directory."""
+    for folder in Path(path).parents:
+        for name in (".shellcheckrc", "shellcheckrc"):
+            if (root / folder / name).is_file():
+                return ("--rcfile", str(root / folder / name))
+    return ("--norc",)
+
+
 def run(cmd: list[str], root: Path, tool: str) -> str:
-    done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
+    done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, errors="surrogateescape", check=False)
     if done.returncode not in (0, 1) or (done.returncode == 1 and not done.stdout):
         raise ToolError(f"{tool} did not run ({done.stderr.strip()[:300]}). {INSTALL}")
     return done.stdout
@@ -185,14 +203,15 @@ def export(rev: str, files: Sequence[str], into: Path) -> None:
 
 
 def check(scanner: Scanner, root: Path, files: list[str], parents: Sequence[str] = ()) -> int:
+    if missing := [file for file in files if not os.path.lexists(root / file)]:
+        raise ToolError(f"not in {root}, so not checked: {', '.join(map(repr, missing))}")
     baseline = load(root)
     found = scanner.scan(root, files)
-    config = root / "sgconfig.yml"
     before_found: list[Found] = []
     for rev in parents:  # each parent's copies, scanned with the judged tree's rules
         with tempfile.TemporaryDirectory(prefix="lintel-parent-") as scratch:
             export(rev, files, Path(scratch))
-            before_found.append(scanner.scan(Path(scratch), files, config))
+            before_found.append(scanner.scan(Path(scratch), files, root))
     bounded = bool(before_found) and not owner()
     rules_found: dict[str, set[str]] = {}
     for file, rule in found:
@@ -215,7 +234,7 @@ def check(scanner: Scanner, root: Path, files: list[str], parents: Sequence[str]
                          "Fix the code: an ast-grep rule's message links its README; for an SCxxxx rule see "
                          "https://www.shellcheck.net/wiki/<rule>.\n")
     if shrank:
-        names = " ".join(sorted(shrank))
+        names = shlex.join(sorted(shrank))
         sys.stdout.write(f"lintel findings went down in {names}. To shrink the baseline with them (optional; it is an "
                          f"owner path, so the owner commits it), run:\n  {PRUNE} {names} && git add {BASELINE}\n")
     return 1 if grew else 0
@@ -240,7 +259,7 @@ def write(scanner: Scanner, root: Path) -> int:
         raise ToolError(f"git ls-files failed: {out.stderr.decode(errors='replace').strip()}")
     baseline: Counts = {}
     total = 0
-    for (file, rule), lines in scanner.scan(root, [p for p in out.stdout.decode().split("\0") if p]).items():
+    for (file, rule), lines in scanner.scan(root, [p for p in out.stdout.decode(errors="surrogateescape").split("\0") if p]).items():
         baseline.setdefault(file, {})[rule] = len(lines)
         total += len(lines)
     save(root, baseline)

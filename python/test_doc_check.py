@@ -1,10 +1,13 @@
 """Tests for doc_check.py, run in throwaway git repos."""
 
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import doc_check
 
 SCRIPT = Path(__file__).with_name("doc_check.py")
 
@@ -51,6 +54,14 @@ class DocCheckTest(unittest.TestCase):
                    "```\n[also not](missing.md)\n```\n")
         result = run(self.repo)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_listed_file_that_the_commit_lacks_fails(self) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"], cwd=self.repo,
+                       check=True)
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--rev", "HEAD", "--", "docs/gone.md"], cwd=self.repo,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("docs/gone.md", result.stdout)
 
     def test_heading_slugs_match_github(self) -> None:
         self.write("docs/rules.md", "# Rules\n\n[a](#lintel_owner-switch) [b](#snake_case-names) [c](#bold-heading)\n\n"
@@ -124,6 +135,25 @@ class DocCheckTest(unittest.TestCase):
     def test_changed_mode_fails_closed_on_an_unknown_commit(self) -> None:
         self.assertEqual(self.changed("f" * 40, "AGENTS.md").returncode, 2)
 
+
+
+class Pointers(unittest.TestCase):
+    def test_every_doc_heading_lintels_code_names_exists_and_says_something(self) -> None:
+        """A heading that only says where its text went is kept for released versions: name the new place instead."""
+        root = SCRIPT.parents[1]
+        found = 0
+        for path in [*root.glob("gate/*"), *root.glob("python/*.py")]:
+            if path.is_dir() or path.name.startswith("test_"):
+                continue
+            for doc, anchor in re.findall(r"((?:python/README|docs/gate)\.md)#([a-z][a-z0-9-]*)", path.read_text()):
+                with self.subTest(path.name, doc=doc, anchor=anchor):
+                    found += 1
+                    text = (root / doc).read_text()
+                    self.assertIn(anchor, doc_check.anchors(root / doc))
+                    heading = next(h for h in re.split(r"^#+ ", text, flags=re.M)[1:]
+                                   if doc_check.slug(h.splitlines()[0]) == anchor)
+                    self.assertNotRegex(heading, r"\n(Now in|How the gate works, its settings)")
+        self.assertGreater(found, 5)
 
 
 if __name__ == "__main__":

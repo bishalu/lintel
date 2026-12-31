@@ -31,8 +31,8 @@ if git cat-file -e "$commit:scripts/check" 2>/dev/null; then
       rc=1
     fi
   }
-  # A pin bump must name a published lintel release: a v* tag on lintel's origin (.gitmodules' URL in COMMIT), so a
-  # local commit or local tag cannot pass as one. When origin cannot be read, it could not judge. A pin that some
+  # A pin bump must name a published lintel release: a vMAJOR.MINOR.PATCH tag at the full URL that COMMIT's
+  # .gitmodules names, so a local commit or local tag cannot pass as one. When origin cannot be read, it could not judge. A pin that some
   # parent already holds is not checked, so ordinary commits need no network.
   bumped=1
   for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do

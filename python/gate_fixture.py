@@ -1,8 +1,7 @@
 """The fixture the end-to-end gate tests share: a fixture lintel (built from this checkout) pinned by a fixture repo
 through the stub, driven by the real hooks, with its own bare remote, HOME and git config.
 
-The gate's scripts run under /bin/bash, which on a Mac is the 3.2 a stock machine has. LINTEL_TESTS_BASH names another.
-LINTEL_TESTS_REQUIRE_TOOLS=1 (CI) makes a missing tool a failure, so a skipped test cannot read as a pass."""
+settings.py has the switches: the bash the gate's scripts run under, and whether a missing tool is a failure."""
 
 import functools
 import os
@@ -11,6 +10,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+import settings
 
 LINTEL = Path(__file__).resolve().parents[1]
 SHIPPED = ("gate", "claude", "python", "rules", "package.json")
@@ -32,7 +33,7 @@ def git(cwd, *args, env=None, check=True):
 
 def missing_tool(case, what):
     """Skip case because a tool is missing, or fail it where the run says every tool must be there."""
-    if "LINTEL_TESTS_REQUIRE_TOOLS" in os.environ and os.environ["LINTEL_TESTS_REQUIRE_TOOLS"] == "1":
+    if settings.REQUIRE_TOOLS:
         raise AssertionError(f"{what}, and LINTEL_TESTS_REQUIRE_TOOLS=1 makes that a failure")
     case.skipTest(what)
 
@@ -48,10 +49,9 @@ REAL_GITLEAKS = pinned_gitleaks()
 
 
 def gate_bash():
-    named = os.environ["LINTEL_TESTS_BASH"] if "LINTEL_TESTS_BASH" in os.environ else "/bin/bash"
-    found = shutil.which(named)
+    found = shutil.which(settings.BASH)
     if not found:  # a dangling link in the fixture's bin would quietly fall through to another bash on PATH
-        raise AssertionError(f"the bash to run the gate under is missing: {named} (LINTEL_TESTS_BASH names one)")
+        raise AssertionError(f"the bash to run the gate under is missing: {settings.BASH} (LINTEL_TESTS_BASH names one)")
     return str(Path(found).absolute())
 
 
@@ -209,3 +209,44 @@ class GateFixture(unittest.TestCase):
         (tools / "gitleaks-8.30.1").mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.bin / "gitleaks", tools / "gitleaks-8.30.1" / "gitleaks")
         return tools
+
+
+class Published(GateFixture):
+    """A repo whose gate files are already on the remote, so a push carries only what the test commits."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("push", "-q", "--no-verify", "origin", "main")
+
+    def stage(self, name, text):
+        self.write(name, text)
+        self.git("add", "--", name)
+
+    def stage_secret(self, name="settings.env"):
+        self.stage(name, f"AWS_ACCESS_KEY_ID={KEY_ID}\n")
+
+    def commit_staged(self, *paths, **env):
+        return self.run_git("commit", "-q", "-m", "a change", *(("--", *paths) if paths else ()), **env)
+
+    def commit_unchecked(self):
+        self.git("commit", "-q", "--no-verify", "-m", "a commit the hooks never saw")
+
+    def branch_with(self, branch, name, text="x\n"):
+        """A new branch from main with one commit the hooks never saw."""
+        self.git("checkout", "-q", "-b", branch, "main")
+        self.stage(name, text)
+        self.commit_unchecked()
+
+    def assertFound(self, result, *texts):
+        """Refused for the secret, without printing it."""
+        self.assertRefused(result, *texts)
+        self.assertNotIn(KEY_ID, result.stdout + result.stderr)
+
+    def fake_gitleaks(self, version, status=0, say=""):
+        """A gitleaks first on PATH that reports version, and scans by printing say and exiting with status."""
+        fakes = self.tmp / "fake-gitleaks"
+        fakes.mkdir()
+        (fakes / "gitleaks").write_text(f'#!/bin/sh\n[ "$1" = version ] && {{ echo {version}; exit 0; }}\n'
+                                        f'echo "{say}"\nexit {status}\n')
+        (fakes / "gitleaks").chmod(0o755)
+        return {"PATH": f"{fakes}:{self.env['PATH']}"}

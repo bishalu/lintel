@@ -83,6 +83,34 @@ class FileBaseline(unittest.TestCase):
         (self.repo / "new.sh").write_text(UNUSED_VAR)
         self.assertEqual(self.gate("check", "new.sh").returncode, 1)
 
+    def test_a_listed_file_that_is_not_there_could_not_be_checked(self):
+        out = self.gate("check", "run.sh", "gone.sh")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("gone.sh", out.stdout)
+
+    def test_a_link_to_nothing_and_a_directory_are_there_but_not_scanned(self):
+        (self.repo / "link.sh").symlink_to("nowhere")
+        self.assertEqual(self.gate("check", "link.sh", "eval").returncode, 0)
+
+    def test_the_shellcheckrc_above_the_root_or_at_home_is_not_used(self):
+        """And a parent's copies are scanned with the judged tree's one, or a finding it allows would look fixed."""
+        inner = self.repo / "inner"
+        inner.mkdir()
+        (self.repo / ".shellcheckrc").write_text("disable=all\n")
+        (inner / "sgconfig.yml").write_text("ruleDirs:\n  - ../.lint-config/rules\n")
+        (inner / "a.sh").write_text(UNUSED_VAR)
+        out = self.gate("check", "a.sh", "--root", str(inner))
+        self.assertIn("a.sh: SC2034 1 where the baseline allows 0", out.stdout)
+        (inner / ".shellcheckrc").write_text("disable=SC2034\n")
+        self.assertEqual(self.gate("check", "a.sh", "--root", str(inner)).returncode, 0)
+
+    def test_the_prune_command_quotes_a_name_with_a_space(self):
+        (self.repo / "a b.sh").write_text(UNUSED_VAR)
+        git(self.repo, "add", "a b.sh")
+        self.assertEqual(self.gate("write", owner=True).returncode, 0)
+        (self.repo / "a b.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+        self.assertIn("prune 'a b.sh' && git add", self.gate("check", "a b.sh").stdout)
+
     def test_shellcheck_off_does_not_scan_shell_scripts(self):
         (self.repo / "new.sh").write_text(UNUSED_VAR)
         self.assertEqual(self.gate("check", "new.sh", shellcheck=False).returncode, 0)

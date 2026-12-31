@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a pull request's older run is stale. Each push to main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -57,6 +58,9 @@ jobs:
           uvx ruff@0.17.6 --version
           uvx --from ast-grep-cli==0.51.3 ast-grep --version
           uvx --from shellcheck-py==0.11.0.1 shellcheck --version
+      - name: Look for secrets in the checkout
+        if: matrix.part == 'rules'
+        run: gitleaks dir . --redact
       - if: matrix.part == 'rules'
         run: npm run test:rules && npm run lint
       # On macOS the gate's scripts run under /bin/bash, the 3.2 that every Mac has.
