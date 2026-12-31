@@ -518,10 +518,10 @@ class Event(NamedTuple):
 
 def docs() -> str:
     """Where deny reasons point: the `docs` key of [gate] in the project's lintel.toml, else AGENTS.md's section."""
-    root = Path(os.environ["CLAUDE_PROJECT_DIR"] if "CLAUDE_PROJECT_DIR" in os.environ else ".")
     try:
+        root = Path(os.environ["CLAUDE_PROJECT_DIR"])  # Claude Code sets it for every hook
         gate = tomllib.loads((root / "lintel.toml").read_text()).get("gate", {})
-    except (OSError, ValueError):
+    except (KeyError, OSError, ValueError):
         return DEFAULT_DOCS
     value = gate.get("docs") if isinstance(gate, dict) else None
     return value if isinstance(value, str) and value else DEFAULT_DOCS
