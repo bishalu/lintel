@@ -26,20 +26,32 @@ utils:
     kind: identifier
     pattern: $RAW
     matches: validator-argument
-  # A plain statement that validates $RAW, or a try block that starts with one.
+  # $RAW anywhere but in a validator: not the name in `raw=...` or `x.raw`, and not a new value for raw.
+  unvalidated-use:
+    kind: identifier
+    pattern: $RAW
+    not:
+      any:
+        - matches: validator-argument
+        - inside: {kind: keyword_argument, field: name}
+        - inside: {kind: attribute, field: attribute}
+        - inside: {kind: assignment, field: left}
+  # A plain statement that validates $RAW and uses it for nothing else, or a try block that starts with one.
   validating-statement:
     any:
       - kind: expression_statement
-        has: {stopBy: end, matches: validates-raw}
+        all: &validates
+          - has: {stopBy: end, matches: validates-raw}
+          - not: {has: {stopBy: end, matches: unvalidated-use}}
       - kind: return_statement
-        has: {stopBy: end, matches: validates-raw}
+        all: *validates
       - kind: try_statement
         has:
           field: body
           has:
             nthChild: 1
             kind: expression_statement
-            has: {stopBy: end, matches: validates-raw}
+            all: *validates
   # The whole right side of `raw = ...`, where the next statement (also after the end of a `with` block) validates raw.
   held-until-validated:
     inside:

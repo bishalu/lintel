@@ -1,5 +1,49 @@
 id: anchored-process-match
 snapshots:
+  /usr/bin/pkill -f worker:
+    labels:
+    - source: /usr/bin/pkill -f worker
+      style: primary
+      start: 0
+      end: 24
+    - source: /usr/bin/pkill
+      style: secondary
+      start: 0
+      end: 14
+    - source: -f
+      style: secondary
+      start: 15
+      end: 17
+    - source: worker
+      style: secondary
+      start: 18
+      end: 24
+  exec pkill -f worker:
+    labels:
+    - source: exec pkill -f worker
+      style: primary
+      start: 0
+      end: 20
+    - source: exec
+      style: secondary
+      start: 0
+      end: 4
+    - source: pkill
+      style: secondary
+      start: 5
+      end: 10
+    - source: -f
+      style: secondary
+      start: 11
+      end: 13
+    - source: pkill
+      style: secondary
+      start: 5
+      end: 10
+    - source: worker
+      style: secondary
+      start: 14
+      end: 20
   "if pgrep -f \"bench.py\" > /dev/null; then\n  echo running\nfi\n":
     labels:
     - source: pgrep -f "bench.py"
@@ -18,6 +62,32 @@ snapshots:
       style: secondary
       start: 12
       end: 22
+  nohup pkill -f worker &:
+    labels:
+    - source: nohup pkill -f worker
+      style: primary
+      start: 0
+      end: 21
+    - source: nohup
+      style: secondary
+      start: 0
+      end: 5
+    - source: pkill
+      style: secondary
+      start: 6
+      end: 11
+    - source: -f
+      style: secondary
+      start: 12
+      end: 14
+    - source: pkill
+      style: secondary
+      start: 6
+      end: 11
+    - source: worker
+      style: secondary
+      start: 15
+      end: 21
   pgrep -af 'python':
     labels:
     - source: pgrep -af 'python'
@@ -90,3 +160,99 @@ snapshots:
       style: secondary
       start: 12
       end: 17
+  "pkill -f \"[w]orker\"":
+    labels:
+    - source: pkill -f "[w]orker"
+      style: primary
+      start: 0
+      end: 19
+    - source: pkill
+      style: secondary
+      start: 0
+      end: 5
+    - source: -f
+      style: secondary
+      start: 6
+      end: 8
+    - source: "\"[w]orker\""
+      style: secondary
+      start: 9
+      end: 19
+  sudo -u alice pkill -f worker:
+    labels:
+    - source: sudo -u alice pkill -f worker
+      style: primary
+      start: 0
+      end: 29
+    - source: sudo
+      style: secondary
+      start: 0
+      end: 4
+    - source: pkill
+      style: secondary
+      start: 14
+      end: 19
+    - source: -f
+      style: secondary
+      start: 20
+      end: 22
+    - source: pkill
+      style: secondary
+      start: 14
+      end: 19
+    - source: worker
+      style: secondary
+      start: 23
+      end: 29
+  sudo /usr/bin/pkill -9 -f worker:
+    labels:
+    - source: sudo /usr/bin/pkill -9 -f worker
+      style: primary
+      start: 0
+      end: 32
+    - source: sudo
+      style: secondary
+      start: 0
+      end: 4
+    - source: /usr/bin/pkill
+      style: secondary
+      start: 5
+      end: 19
+    - source: -f
+      style: secondary
+      start: 23
+      end: 25
+    - source: /usr/bin/pkill
+      style: secondary
+      start: 5
+      end: 19
+    - source: worker
+      style: secondary
+      start: 26
+      end: 32
+  sudo pkill -f worker:
+    labels:
+    - source: sudo pkill -f worker
+      style: primary
+      start: 0
+      end: 20
+    - source: sudo
+      style: secondary
+      start: 0
+      end: 4
+    - source: pkill
+      style: secondary
+      start: 5
+      end: 10
+    - source: -f
+      style: secondary
+      start: 11
+      end: 13
+    - source: pkill
+      style: secondary
+      start: 5
+      end: 10
+    - source: worker
+      style: secondary
+      start: 14
+      end: 20

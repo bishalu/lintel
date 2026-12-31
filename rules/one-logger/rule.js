@@ -1,15 +1,7 @@
-import { docsUrl, fileMatches, globsOption, isGlobal, memberName, unwrap } from '../../lib/shared.js';
+import { docsUrl, fileMatches, globsOption, isGlobalValue } from '../../lib/shared.js';
 
 const NAME = 'one-logger';
 const CONSOLE = new Set(['console']);
-const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global']);
-
-/** `console`, `globalThis.console` or `window.console`, unless the file declares its own. */
-const isConsole = (wrapped, sourceCode) => {
-  const node = unwrap(wrapped);
-  if (memberName(node) === 'console') return isGlobal(unwrap(node.object), GLOBAL_OBJECTS, sourceCode);
-  return isGlobal(node, CONSOLE, sourceCode);
-};
 
 /** @type {import('eslint').Rule.RuleModule} */
 export default {
@@ -27,7 +19,7 @@ export default {
   create(context) {
     if (fileMatches(context, context.options[0]?.loggerFiles)) return {};
     const check = (node, value) => {
-      if (isConsole(value, context.sourceCode)) context.report({ node, messageId: 'console' });
+      if (isGlobalValue(value, CONSOLE, context.sourceCode)) context.report({ node, messageId: 'console' });
     };
     return {
       MemberExpression: (node) => check(node, node.object),

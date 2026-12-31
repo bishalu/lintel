@@ -6,9 +6,93 @@ snapshots:
       style: primary
       start: 0
       end: 28
+  os.environ.update(PYTHONPATH="."):
+    labels:
+    - source: PYTHONPATH="."
+      style: primary
+      start: 18
+      end: 32
+    - source: os.environ.update(PYTHONPATH=".")
+      style: secondary
+      start: 0
+      end: 33
+    - source: (PYTHONPATH=".")
+      style: secondary
+      start: 17
+      end: 33
+    - source: PYTHONPATH
+      style: secondary
+      start: 18
+      end: 28
+  "os.environ.update({\"PYTHONPATH\": \".\"})":
+    labels:
+    - source: "\"PYTHONPATH\": \".\""
+      style: primary
+      start: 19
+      end: 36
+    - source: "os.environ.update({\"PYTHONPATH\": \".\"})"
+      style: secondary
+      start: 0
+      end: 38
+    - source: "({\"PYTHONPATH\": \".\"})"
+      style: secondary
+      start: 17
+      end: 38
+    - source: "{\"PYTHONPATH\": \".\"}"
+      style: secondary
+      start: 18
+      end: 37
+    - source: "\"PYTHONPATH\""
+      style: secondary
+      start: 19
+      end: 31
   "os.environ['PYTHONPATH'] = ROOT":
     labels:
     - source: os.environ['PYTHONPATH'] = ROOT
       style: primary
       start: 0
       end: 31
+  "subprocess.run(cmd, env={\"PYTHONPATH\": \".\"})":
+    labels:
+    - source: "\"PYTHONPATH\": \".\""
+      style: primary
+      start: 25
+      end: 42
+    - source: env
+      style: secondary
+      start: 20
+      end: 23
+    - source: "env={\"PYTHONPATH\": \".\"}"
+      style: secondary
+      start: 20
+      end: 43
+    - source: "{\"PYTHONPATH\": \".\"}"
+      style: secondary
+      start: 24
+      end: 43
+    - source: "\"PYTHONPATH\""
+      style: secondary
+      start: 25
+      end: 37
+  "subprocess.run(cmd, env={**os.environ, \"PYTHONPATH\": ROOT})":
+    labels:
+    - source: "\"PYTHONPATH\": ROOT"
+      style: primary
+      start: 39
+      end: 57
+    - source: env
+      style: secondary
+      start: 20
+      end: 23
+    - source: "env={**os.environ, \"PYTHONPATH\": ROOT}"
+      style: secondary
+      start: 20
+      end: 58
+    - source: "{**os.environ, \"PYTHONPATH\": ROOT}"
+      style: secondary
+      start: 24
+      end: 58
+    - source: "\"PYTHONPATH\""
+      style: secondary
+      start: 39
+      end: 51

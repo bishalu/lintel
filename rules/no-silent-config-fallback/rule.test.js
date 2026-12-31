@@ -27,6 +27,24 @@ ruleTester.run('no-silent-config-fallback', rule, {
     "const env = loadSettings(); const a = env.A ?? 'z';",
     "const env = process.env; function f(env) { return env.A ?? 'z'; }",
     "import { env } from './settings'; const a = env.A ?? 'z';",
+    // Known false positive: another variable is not a default, and a missing value stays missing.
+    "const a = process.env.A ?? process.env.B;",
+    "const a = process.env.A || process.env.B || process.env.C;",
+    "const { A, B } = process.env; const a = A ?? B;",
+    "const a = process.env.A ? process.env.A : process.env.B;",
+    "const a = process.env.A || import.meta.env.A;",
+    "const a = process.env.A ?? process.env.B ?? null;",
+    // Known false positive: only the truth of the expression is used, or nothing is.
+    "const ci = Boolean(process.env.CI || process.env.GITHUB_ACTIONS || local);",
+    "(process.env.CI || local) && go();",
+    "const ci = !!(process.env.CI || local);",
+    "process.env.TOKEN || fail('TOKEN is not set');",
+    "const port = process.env.PORT; if (port || local) go();",
+    // The name is some other value.
+    "const { PORT } = process.env; function f(PORT) { return PORT || 3000; }",
+    "const port = options.port; listen(port || 3000);",
+    "const { PORT } = options; listen(PORT || 3000);",
+    "const known = process.env.PORT === '1'; listen(known || 3000);",
   ],
   invalid: [
     // Real pattern: a demo app's backend client. A missing BACKEND_URL silently pointed prod at localhost.
@@ -61,6 +79,25 @@ ruleTester.run('no-silent-config-fallback', rule, {
     { code: "if ((process.env.MODE || 'dev') === 'dev') start();", errors: [{ messageId: 'fallback' }] },
     { code: "switch (mode) { case process.env.MODE || 'dev': go(); }", errors: [{ messageId: 'fallback' }] },
     { code: "if (start(process.env.MODE || 'dev')) go();", errors: [{ messageId: 'fallback' }] },
+    // Known false negative: the variable is read into a const first.
+    { code: "const { PORT } = process.env; listen(PORT || 3000);", errors: [{ messageId: 'fallback' }] },
+    { code: "const { PORT: port } = process.env; listen(port ?? 3000);", errors: [{ messageId: 'fallback' }] },
+    { code: "const port = process.env.PORT; listen(port || 3000);", errors: [{ messageId: 'fallback' }] },
+    { code: "const port = process.env.PORT; const n = port ? Number(port) : 3000;", errors: [{ messageId: 'fallback' }] },
+    { code: "const port = Number(process.env.PORT); listen(port || 3000);", errors: [{ messageId: 'fallback' }] },
+    { code: "const url = process.env.A ?? process.env.B; open(url ?? 'x');", errors: [{ messageId: 'fallback' }] },
+    // Known false negative: other ways to write the same default.
+    { code: "const port = !process.env.PORT ? 3000 : process.env.PORT;", errors: [{ messageId: 'fallback' }] },
+    { code: "const port = globalThis.process.env.PORT ?? 3000;", errors: [{ messageId: 'fallback' }] },
+    { code: "const port = +process.env.PORT || 3000;", errors: [{ messageId: 'fallback' }] },
+    // A const that names itself must not send the rule round in circles.
+    { code: "const port = port ?? process.env.PORT ?? 3000;", errors: [{ messageId: 'fallback' }] },
+    // A chain that ends in a default is one finding.
+    { code: "const a = process.env.A ?? process.env.B ?? 'x';", errors: [{ messageId: 'fallback' }] },
+    { code: "const a = process.env.A || options.a || 'x';", errors: [{ messageId: 'fallback' }] },
+    { code: "const a = options.a ?? process.env.A ?? 'x';", errors: [{ messageId: 'fallback' }] },
+    { code: "const a = Number(process.env.A ?? process.env.B) || 1;", errors: [{ messageId: 'fallback' }] },
+    { code: "const a = process.env.A ?? 'x' ?? null;", errors: [{ messageId: 'fallback' }] },
   ],
 });
 

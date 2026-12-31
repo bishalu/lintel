@@ -34,6 +34,12 @@ valid:
   - 'from json import JSONDecodeError, dumps'
   - 'from .json import loads'
   - 'from orjson import loads'
+  - |
+    raw = json.loads(t)
+    raw = Config.model_validate(raw)
+  - |
+    raw = json.loads(t)
+    row = Row(raw=Config.model_validate(raw), n=other.raw)
 invalid:
   - 'cfg = json.loads(path.read_text())'
   - 'data = resp.json()'
@@ -75,3 +81,13 @@ invalid:
   - |
     raw = json.loads(t)
     cfg = Config.model_validate(defaults, raw)
+  # Known false negative: raw is also used unvalidated in the statement that validates it.
+  - |
+    raw = json.loads(t)
+    x = [Row.model_validate(raw), raw["y"]]
+  - |
+    raw = json.loads(t)
+    try:
+        x = [Row.model_validate(raw), raw["y"]]
+    except ValidationError:
+        pass

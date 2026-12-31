@@ -14,6 +14,13 @@ valid:
   - 'pkill --signal TERM -F run/train.pid'
   - 'pgrep -u alice -f ''^python -m app.train'''
   - 'pkill --signal TERM -f ''^python -m app.train'''
+  - 'sudo pkill -f ''^python -m app.train'''
+  - '/usr/bin/pkill -F run/train.pid'
+  - 'sudo -u alice pkill -f ''^python -m app.train'''
+  - 'sudo pkill worker'
+  - 'sudo rm -f pkill'
+  - 'sudo grep -f patterns pgrep'
+  - 'echo pkill -f worker'
 invalid:
   - 'pgrep -f worker >/dev/null || bash scripts/worker.sh 8'
   - |
@@ -23,3 +30,12 @@ invalid:
   - 'pkill -9 -f train'
   - "pgrep -af 'python'"
   - 'pid=$(pgrep -f train)'
+  # Known false negative: a full path, or behind a command that runs another.
+  - 'sudo pkill -f worker'
+  - 'sudo -u alice pkill -f worker'
+  - '/usr/bin/pkill -f worker'
+  - 'sudo /usr/bin/pkill -9 -f worker'
+  - 'nohup pkill -f worker &'
+  - 'exec pkill -f worker'
+  # Does not match its own shell, but still matches an editor open on worker.sh.
+  - 'pkill -f "[w]orker"'

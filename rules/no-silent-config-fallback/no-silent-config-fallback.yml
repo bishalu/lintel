@@ -1,0 +1,42 @@
+id: no-silent-config-fallback
+language: python
+severity: error
+message: >-
+  Env var read with a silent fallback, so a missing value quietly runs with the wrong config. Declare it, with any
+  genuine default, in the one settings module (pydantic-settings Settings in settings.py).
+note: This is the conditional form of os.environ.get(name, default), which Ruff's TID251 bans. settings.py is exempt.
+url: https://github.com/bishalu/lintel/blob/v0.4.0/rules/no-silent-config-fallback/README.md
+ignores:
+  - "**/settings.py"
+utils:
+  # os.environ[$KEY] itself, or a call that converts it: int(os.environ[$KEY]), os.environ[$KEY].strip().
+  read:
+    any:
+      - matches: lookup
+      - kind: call
+        has: {stopBy: end, matches: lookup}
+  lookup:
+    any:
+      - pattern: os.environ[$KEY]
+      - pattern: environ[$KEY]
+  # None keeps the missing value missing, and os.environ["B"] fails when it is unset.
+  no-default:
+    any:
+      - kind: none
+      - pattern: os.environ[$OTHER]
+      - pattern: environ[$OTHER]
+rule:
+  kind: conditional_expression
+  any:
+    - all:
+        - any:
+            - pattern: $VALUE if $KEY in os.environ else $DEFAULT
+            - pattern: $VALUE if $KEY in environ else $DEFAULT
+        - has: {nthChild: 1, matches: read}
+        - not: {has: {nthChild: 3, matches: no-default}}
+    - all:
+        - any:
+            - pattern: $DEFAULT if $KEY not in os.environ else $VALUE
+            - pattern: $DEFAULT if $KEY not in environ else $VALUE
+        - has: {nthChild: 3, matches: read}
+        - not: {has: {nthChild: 1, matches: no-default}}
