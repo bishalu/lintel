@@ -8,6 +8,8 @@
 #   --install        hooks, vendored files, pinned tools, the repo's install steps
 #   --sync-guard     copy the pinned lintel's stub and agent guard into the repo
 #   --<command>      a [gate.commands] entry from HEAD's lintel.toml
+# Written for bash 3.2, which stock Macs run: no mapfile, no ${a[-1]}, and an array that may be empty is expanded as
+# ${a[@]+"${a[@]}"}, because `set -u` rejects "${a[@]}" there.
 set -euo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_PREFIX
 export GIT_NO_REPLACE_OBJECTS=1  # a replace ref would show git log, gitleaks and lintel other content than is pushed
@@ -20,12 +22,12 @@ RUFF=(uvx --offline -q ruff@0.17.6)
 AST_GREP_PIN=ast-grep-cli==0.51.3
 SHELLCHECK_PIN=shellcheck-py==0.11.0.1
 GITLEAKS_VERSION=8.30.1
-GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 TOOLS="$COMMON/lintel-tools"
 SCRATCH="$COMMON/lintel-tmp"
 ZERO_RE='^0+$'
 EMPTY_TREE="$(git hash-object -t tree /dev/null)"
 GATE_DOCS="AGENTS.md#when-a-check-blocks-you"
+case "${1:-}" in --help|-h|--sync-guard) ;; *) "$LINTEL/gate/preflight.sh" || exit 1 ;; esac
 export GIT_AUTHOR_NAME=lintel GIT_AUTHOR_EMAIL=lintel@localhost GIT_COMMITTER_NAME=lintel GIT_COMMITTER_EMAIL=lintel@localhost
 
 step() { printf '\n== %s\n' "$*"; }
@@ -43,8 +45,19 @@ cleanup() {
   rm -rf "$TMP"
   git worktree prune >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
-scratch() { [ -n "$TMP" ] || { mkdir -p "$SCRATCH"; TMP="$(mktemp -d -p "$SCRATCH")"; }; }
+# A crash must not read as a pass: when an unbound variable stops a `set -e` script that has an EXIT trap, bash 3.2
+# exits 0.
+FINISHED=0
+on_exit() {
+  local rc=$?
+  cleanup
+  if [ "$rc" = 0 ] && [ "$FINISHED" = 0 ]; then
+    echo "The gate stopped before it finished (the error is above), so this does not count as checked."; rc=1
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+scratch() { [ -n "$TMP" ] || { mkdir -p "$SCRATCH"; TMP="$(mktemp -d "$SCRATCH/XXXXXX")"; }; }
 
 # lintel.toml from REV, as GATE_* variables.
 config() {
@@ -100,7 +113,8 @@ install() {
   mkdir -p "$(git rev-parse --path-format=absolute --git-path hooks)"
   for hook in pre-commit pre-push; do
     path="$(git rev-parse --path-format=absolute --git-path "hooks/$hook")"
-    cp "$LINTEL/gate/hooks/$hook" "$path" && chmod +x "$path"
+    cp "$LINTEL/gate/hooks/$hook" "$path"
+    chmod +x "$path"
     echo "installed $path"
   done
   path="$(git rev-parse --path-format=absolute --git-path hooks/pre-merge-commit)"
@@ -110,16 +124,22 @@ install() {
   uvx -q --from "$AST_GREP_PIN" ast-grep --version
   uvx -q --from "$SHELLCHECK_PIN" shellcheck --version | sed -n 2p
   if ! gitleaks_bin >/dev/null; then
-    local asset dir
+    local asset dir sha  # the checksums are the release's own gitleaks_8.30.1_checksums.txt
     case "$(uname -s)-$(uname -m)" in
-      Linux-x86_64) asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" ;;
+      Linux-x86_64) asset=linux_x64 sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+      Linux-aarch64|Linux-arm64) asset=linux_arm64 sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+      Darwin-arm64) asset=darwin_arm64 sha=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+      Darwin-x86_64) asset=darwin_x64 sha=dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709 ;;
       *) fail "No pinned gitleaks download for $(uname -s)-$(uname -m). Install gitleaks $GITLEAKS_VERSION on PATH." ;;
     esac
+    asset="gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
     dir="$TOOLS/gitleaks-$GITLEAKS_VERSION"; mkdir -p "$dir"
-    curl -fsSL -o "$dir/$asset" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$asset"
-    echo "$GITLEAKS_SHA256  $dir/$asset" | sha256sum -c --quiet - \
+    curl -fsSL -o "$dir/$asset" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$asset" \
+      || { rm -f "$dir/$asset"; fail "Could not download $asset (the curl error is above). Rerun ./scripts/check --install, or install gitleaks $GITLEAKS_VERSION on PATH."; }
+    python3 -I -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$dir/$asset" "$sha" \
       || { rm -f "$dir/$asset"; fail "The gitleaks download failed its checksum, so it was deleted. Rerun ./scripts/check --install, or install gitleaks $GITLEAKS_VERSION on PATH."; }
-    tar -xzf "$dir/$asset" -C "$dir" gitleaks && rm -f "$dir/$asset"
+    tar -xzf "$dir/$asset" -C "$dir" gitleaks || fail "Could not unpack $dir/$asset (the tar error is above)."
+    rm -f "$dir/$asset"
   fi
   "$(gitleaks_bin)" version
   local tree; tree="$(git write-tree)"
@@ -135,12 +155,12 @@ install() {
 # cannot show, is also scanned against its first parent. A scan gitleaks could not run fails closed.
 LOG_PIN="--no-color --root --text --no-textconv --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-renames"
 leaks() {
-  local ref=$1 commits=$2 out more rc=0 more_rc cfg bin allow=()
+  local ref=$1 commits=$2 out more rc=0 more_rc cfg bin octopus allow=()
   local -a range
   read -ra range <<< "$commits"
   bin="$(gitleaks_bin)" || fail "gitleaks $GITLEAKS_VERSION is not installed, so secrets are not checked. Run: ./scripts/check --install"
   [ "$GATE_GITLEAKS_INLINE_ALLOW" = 1 ] || allow=(--ignore-gitleaks-allow)
-  scratch; cfg="$(mktemp -d -p "$TMP")"
+  scratch; cfg="$(mktemp -d "$TMP/XXXXXX")"
   git show "$ref:.gitleaks.toml" > "$cfg/gitleaks.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$cfg/gitleaks.toml"
   git show "$ref:.gitleaksignore" > "$cfg/.gitleaksignore" 2>/dev/null || : > "$cfg/.gitleaksignore"
   # An [extend] path would load a file the commit need not hold. gitleaks reads keys case-insensitively, and a dotted
@@ -157,11 +177,13 @@ sys.exit("extend.path" in set(keys(tomllib.load(open(sys.argv[1], "rb")))))' "$c
     || fail "The committed .gitleaks.toml is not valid TOML or extends a file by path: inline that file's rules."
   scan() {
     (cd "$cfg" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$COMMON" "$bin" git . --log-opts="$LOG_PIN $1" \
-      --config "$cfg/gitleaks.toml" --gitleaks-ignore-path "$cfg" "${allow[@]}" --redact -v --no-color --no-banner \
+      --config "$cfg/gitleaks.toml" --gitleaks-ignore-path "$cfg" ${allow[@]+"${allow[@]}"} --redact -v --no-color --no-banner \
       --log-level error 2>&1)
   }
   out="$(scan "--diff-merges=remerge $commits")" || rc=$?
-  if [ -n "$(git rev-list --min-parents=3 "${range[@]}")" ]; then
+  octopus="$(git rev-list --min-parents=3 "${range[@]}")" \
+    || fail "Could not list the merges in $commits, so secrets were not checked (the git error is above)."
+  if [ -n "$octopus" ]; then
     more="$(scan "--diff-merges=first-parent --min-parents=3 $commits")" || { more_rc=$?; [ "$rc" -ne 0 ] || rc=$more_rc; }
     out="$out"$'\n'"$more"
   fi
@@ -202,11 +224,11 @@ for name in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0")
     local have=()
     git --literal-pathspecs ls-tree -r -z --name-only "$rev" -- "$@" ruff.toml sgconfig.yml .lintel-baseline.json \
       pyproject.toml lintel.toml > "$TMP/export-list" || fail "Could not list $rev's files (the git error is above)."
-    mapfile -d '' -t have < "$TMP/export-list"
+    while IFS= read -r -d '' entry; do have+=("$entry"); done < "$TMP/export-list"
     [ "${#have[@]}" = 0 ] || git --literal-pathspecs archive "$rev" -- "${have[@]}" | tar -x -C "$WT"
   fi
   ln -s "$LINTEL" "$WT/.lint-config"
-  for entry in "${GATE_LINK[@]}"; do
+  for entry in ${GATE_LINK[@]+"${GATE_LINK[@]}"}; do
     if [ -e "$ROOT/$entry" ] && [ ! -e "$WT/$entry" ]; then mkdir -p "$(dirname "$WT/$entry")"; ln -s "$ROOT/$entry" "$WT/$entry"; fi
   done
 }
@@ -228,7 +250,7 @@ checks() {
   if [ "$GATE_FILE_BASELINE" = 1 ] && [ $# -gt 0 ]; then
     step "lintel ast-grep rules, and shellcheck if configured (baseline: .lintel-baseline.json)"
     for f in $parents; do parent_args+=(--parent-rev "$f"); done
-    python3 -I "$L/file_baseline.py" check --root "$WT" "${GATE_BASELINE_ARGS[@]}" "${parent_args[@]}" "$@" \
+    python3 -I "$L/file_baseline.py" check --root "$WT" ${GATE_BASELINE_ARGS[@]+"${GATE_BASELINE_ARGS[@]}"} ${parent_args[@]+"${parent_args[@]}"} "$@" \
       || fail "Fix the findings above; the baseline only shrinks."
   fi
   if [ "$GATE_SHELL_COVERAGE" = 1 ]; then
@@ -239,7 +261,11 @@ checks() {
   case "$GATE_DOC_CHECK" in
     tree)
       step "docs: links resolve, CLAUDE.md is @AGENTS.md, AGENTS.md is a map (lintel doc_check)"
-      if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/doc_check.py"); else mapfile -d '' -t md < <(git ls-tree -r -z --name-only "$head" | grep -z '\.md$' || true); python3 -I "$L/doc_check.py" --rev "$head" "${md[@]}"; fi \
+      if [ "$mode" != worktree ]; then
+        git ls-tree -r -z --name-only "$head" > "$TMP/doc-list" || fail "Could not list $head's files (the git error is above)."
+        md=(); while IFS= read -r -d '' f; do case "$f" in *.md) md+=("$f") ;; esac; done < "$TMP/doc-list"
+      fi
+      if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/doc_check.py"); else python3 -I "$L/doc_check.py" --rev "$head" ${md[@]+"${md[@]}"}; fi \
         || fail "Fix the doc named above: point the link at a path or heading that exists, or move detail out of AGENTS.md." ;;
     changed)
       step "docs: links in the changed Markdown resolve (lintel doc_check)"
@@ -251,7 +277,7 @@ checks() {
 # steps TIER BASE HEAD FILE...: the repo's configured steps for TIER, in $WT.
 steps() {
   local tier="$1" base="$2" head="$3" list; shift 3
-  scratch; list="$(mktemp -p "$TMP")"
+  scratch; list="$(mktemp "$TMP/XXXXXX")"
   [ $# = 0 ] || printf '%s\0' "$@" > "$list"
   ROOT="$ROOT" LINTEL="$LINTEL" python3 -I "$L/gate_config.py" run "$tier" --rev "$head" --wt "$WT" --base "$base" \
     --head "$head" --changed-from "$list" || fail "A repo step failed (above)."
@@ -260,18 +286,18 @@ steps() {
 # BASES: the commits to judge TIP against (judged.py REF TIP 'COMMIT PARENT...'...), so a merge is judged only on its
 # own edits.
 judged() {
-  local out
+  local out line
   out="$(python3 -I "$L/judged.py" "$@")" \
     || fail "Could not work out what this merge changes itself. Fix the git error above (often a missing parent commit: git fetch), then retry."
-  mapfile -t BASES <<< "$out"
+  BASES=(); while IFS= read -r line; do BASES+=("$line"); done <<< "$out"
 }
 
 commit_tier() {
-  git rev-parse --verify -q HEAD >/dev/null || { echo "No commits yet: nothing to compare against."; exit 0; }
+  git rev-parse --verify -q HEAD >/dev/null || { echo "No commits yet: nothing to compare against."; FINISHED=1; exit 0; }
   local tree snapshot parents=(-p HEAD) heads=() i base
   tree="$(git write-tree)"
   local merge_head; merge_head="$(git rev-parse --git-path MERGE_HEAD)"
-  if [ -f "$merge_head" ]; then mapfile -t heads < "$merge_head"; for i in "${heads[@]}"; do parents+=(-p "$i"); done; fi
+  if [ -f "$merge_head" ]; then while read -r i; do heads+=("$i"); parents+=(-p "$i"); done < "$merge_head"; fi
   snapshot="$(git commit-tree "$tree" "${parents[@]}" -m "lintel: the staged snapshot")"
   unset GIT_INDEX_FILE
   config "$snapshot"
@@ -281,13 +307,13 @@ commit_tier() {
   step "secrets in the staged changes (gitleaks)"
   leaks "$snapshot" "--no-walk $snapshot" || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git."
   changed_files HEAD "$snapshot"
-  tree "$snapshot" "$GATE_COMMIT_TREE" "${FILES[@]}"
+  tree "$snapshot" "$GATE_COMMIT_TREE" ${FILES[@]+"${FILES[@]}"}
   for base in "${BASES[@]}"; do
     changed_files "$base" "$snapshot"
-    checks "$base" "$snapshot" "$GATE_COMMIT_TREE" "$(git rev-parse HEAD) ${heads[*]}" "${FILES[@]}"
+    checks "$base" "$snapshot" "$GATE_COMMIT_TREE" "$(git rev-parse HEAD) ${heads[*]-}" ${FILES[@]+"${FILES[@]}"}
   done
   changed_files HEAD "$snapshot"
-  steps commit HEAD "$snapshot" "${FILES[@]}"
+  steps commit HEAD "$snapshot" ${FILES[@]+"${FILES[@]}"}
   printf '\nAll checks passed.\n'
 }
 
@@ -309,9 +335,9 @@ push_tier() {
     out="$(git rev-list --topo-order "$local_sha" --not --remotes)" \
       || fail "Could not list the commits $local_ref pushes (the git error is above). Often: git fetch, then retry."
     [ -n "$out" ] || continue
-    mapfile -t range <<< "$out"
+    range=(); while IFS= read -r commit; do range+=("$commit"); done <<< "$out"
     pushed=1
-    new="${range[-1]}"  # the oldest by ancestry, not by date
+    new="${range[${#range[@]}-1]}"  # the oldest by ancestry, not by date
     base="$(git rev-parse -q --verify "$new^" || echo "$EMPTY_TREE")"
     gated=0; pregate=()
     for commit in "${range[@]}"; do
@@ -344,7 +370,7 @@ push_tier() {
     if [ -n "$(git rev-list --min-parents=2 "$local_sha" --not --remotes)" ]; then
       out="$(git rev-list --parents "$local_sha" --not --remotes)" \
         || fail "Could not list the commits $local_ref pushes (the git error is above)."
-      mapfile -t pushed_commits <<< "$out"
+      pushed_commits=(); while IFS= read -r commit; do pushed_commits+=("$commit"); done <<< "$out"
       judged "$base" "$local_sha" "${pushed_commits[@]}"
     fi
     # findings are held to the range's base and to what its merges brought in from outside the range
@@ -352,10 +378,10 @@ push_tier() {
     tree "$local_sha" worktree
     for commit in "${BASES[@]}"; do
       changed_files "$commit" "$local_sha"
-      checks "$commit" "$local_sha" worktree "$references" "${FILES[@]}"
+      checks "$commit" "$local_sha" worktree "$references" ${FILES[@]+"${FILES[@]}"}
     done
     changed_files "$base" "$local_sha"
-    steps push "$base" "$local_sha" "${FILES[@]}"
+    steps push "$base" "$local_sha" ${FILES[@]+"${FILES[@]}"}
     cleanup; TMP=""
   done 3<<< "$refs"
   [ "$pushed" = 1 ] || echo "Nothing new to push."
@@ -367,10 +393,11 @@ case "${1:-}" in
   --pre-push) shift; push_tier "$@" ;;
   --install) install ;;
   --sync-guard) sync_vendored; echo "Commit them with the pin, as the owner (LINTEL_OWNER=1)." ;;
-  --help|-h) sed -n '2,11p' "$0" ;;
+  --help|-h) sed -n '2,10p' "$0" ;;
   --*)
     config HEAD
     name="${1#--}"; shift
     python3 -I "$L/gate_config.py" run "$name" --rev HEAD --wt "$ROOT" -- "$@" ;;
   *) echo "Usage: ./scripts/check [--pre-push | --install | --sync-guard | --<command>]"; exit 2 ;;
 esac
+FINISHED=1

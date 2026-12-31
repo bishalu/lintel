@@ -64,9 +64,9 @@ judge_dir() {
 }
 
 # published COMMIT: gate/judge's release check, for a base pin too old to have it. A pin none of COMMIT's parents holds
-# must be a v* tag on the .gitmodules URL; when that cannot be read it warns and passes.
+# must be a v* tag on the .gitmodules URL; when that cannot be read it fails too.
 published() {
-  local commit="$1" new_pin url tags parent
+  local commit="$1" new_pin url parent
   new_pin="$(pin_of "$commit")"
   [ -n "$new_pin" ] || return 0
   for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do
@@ -74,12 +74,7 @@ published() {
   done
   url="$(git config -f <(git cat-file blob "$commit:.gitmodules" 2>/dev/null) submodule..lint-config.url 2>/dev/null || true)"
   [ -n "$url" ] || { echo "$(git rev-parse --short "$commit") pins lintel but .gitmodules names no URL for .lint-config."; return 1; }
-  if ! tags="$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --tags -- "$url" 2>/dev/null)"; then
-    echo "Warning: could not reach $url, so lintel $new_pin is not confirmed as a published release (offline: not checked)."
-  elif ! awk -v pin="$new_pin" '$1 == pin && $2 ~ /^refs\/tags\/v[^\/]*(\^\{\})?$/ {found = 1} END {exit !found}' <<< "$tags"; then
-    echo "lintel $new_pin is not a published lintel release on $url (no v* tag there names it). Pin a released lintel."
-    return 1
-  fi
+  python3 -I "$LINTEL/python/published.py" "$url" "$new_pin"
 }
 
 # judge COMMIT BASE_PIN [V02_ARGS...]: run BASE_PIN's owner checks on COMMIT.
@@ -105,6 +100,7 @@ pin_of() { git rev-parse -q --verify "$1:.lint-config" 2>/dev/null || true; }
 case "${1:-}" in
   --install|--sync-guard|--help) exec "$LINTEL/gate/check" "$@" ;;
   --pre-push)
+    "$LINTEL/gate/preflight.sh" || exit 1  # before the judge, which needs these tools too
     refs=""
     [ -t 0 ] || refs="$(cat)"
     if [ -z "$refs" ] && [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
@@ -134,6 +130,7 @@ case "${1:-}" in
     exec "$LINTEL/gate/check" "$@" <<< "$refs"
     ;;
   "")
+    "$LINTEL/gate/preflight.sh" || exit 1
     if git rev-parse -q --verify HEAD >/dev/null; then
       parents=(-p HEAD)
       merge_head="$(git rev-parse --git-path MERGE_HEAD)"
