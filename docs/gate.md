@@ -123,7 +123,8 @@ shows its last 30 lines and the command to rerun it. A step of the tier that doe
 `CHANGED` has every changed path except the `.lint-config` pin, one per line. A deleted file is listed, and so are both
 names of a renamed one, so a step that opens these files has to check that they exist. A name that holds a newline takes
 two lines; `git diff -z --name-only --no-renames "$BASE" "$HEAD"` gives exact names. `when_changed` compares whole names,
-and `.lint-config` can be one of its entries.
+and `.lint-config` can be one of its entries. `CHANGED` is an environment variable, which Linux caps at 128 KB, so a step
+cannot start when one change touches a few thousand files.
 
 ## Owner paths
 [`owner_paths.py`](../python/owner_paths.py) owner-gates `scripts/gate/`, `.lintel-baseline.json`, `.shellcheckrc`,
