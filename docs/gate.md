@@ -36,6 +36,10 @@ with git's refs on stdin (with none, it falls back to the pre-commit framework's
 tools and runs the repo's install steps; `--sync-guard` rewrites only the vendored files; `--<name>` runs a
 `[gate.commands]` entry.
 
+The gate runs on Linux and macOS, under the bash 3.2 that a Mac comes with. It needs Python 3.11, git 2.38 and
+[uv](https://docs.astral.sh/uv/), and names whichever is missing or too old. `--install` downloads gitleaks and checks
+it against a pinned checksum. A check that could not run counts as a failure.
+
 What runs, in order:
 1. The stub finds lintel: the checkout's `.lint-config` if it is a clean checkout of the pinned commit, else, in a
    linked worktree whose own submodule is empty, the main worktree's when that is a clean checkout of the same commit.
@@ -62,8 +66,9 @@ against all of its parents and exits 0, 1 (refused) or 2 (could not judge; fails
 contract, so it only grows compatibly. It runs `baseline_guard.py --commit`, [the owner paths](#owner-paths), and
 checks that the stub and the vendored guard equal the copies in the lintel COMMIT pins, so a pin bump that changes the
 guard must re-vendor it in the same commit (`./scripts/check --sync-guard`). A pin bump must name a published lintel
-release (a `v*` tag on the `.gitmodules` URL, read with `git ls-remote`); when that URL cannot be reached it warns and
-does not fail. The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
+release (a `v*` tag on the `.gitmodules` URL, read with `git ls-remote`); when that URL cannot be reached the pin
+is refused (exit 2). A pin that a parent already holds is not checked again, so ordinary commits need no network. The
+URL has to be a full one: `git ls-remote` cannot resolve a relative submodule URL. The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
 and runs it before anything from the new pin, so a pin bump is judged by the lintel the owner already approved. A
 base pin from v0.2.x has no judge; the stub runs its `baseline_guard.py`, which owner-gates the bump itself, and the
 same published-release check.

@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.0 - 2026-12-30
+
+**If you use the gate on a Mac, upgrade.** Under the bash 3.2 that macOS comes with, the v0.3 gate could crash after the
+secret scan, skip every later check and still let the commit through. A newer bash first on `PATH`, such as Homebrew's,
+avoids it.
+
+### The gate
+- It runs under bash 3.2, on Linux and macOS, Intel and Arm. `--install` downloads gitleaks for each of them against a
+  pinned checksum.
+- A run that ends before its last line fails, whatever its exit code was.
+- A new lintel pin that cannot be confirmed as a published release is refused. Before, it only warned, and on a Mac
+  without `timeout` it never checked. The old pin's judge judges the bump to this release, so this applies from the bump
+  after it. A relative submodule URL cannot be checked: use the full one.
+- It says in one line which tool is missing or too old: Python 3.11, git 2.38 or uvx. uvx is now always needed.
+- `scripts/check` changed: run `./scripts/check --sync-guard` with the bump. The hooks and the agent guard did not.
+
+### Rules that may report something new
+Baselines cannot grow, so fix these, or have the owner add a dated suppression.
+- `validate-external-data`: `Date.parse`, `URL.parse` and the `parse` of `path`, `url`, `querystring` and `qs` no longer
+  count as validation. In Python, `from json import load` or `loads` is flagged: write `import json`.
+- `no-silent-config-fallback`: sees a default behind a cast, `?.`, a string method, `Number()` or `parseInt()`, and
+  `const env = process.env`, `X ? X : d`, `??=` and `||=`.
+- `model-id-registry`: flags `o1`, `o3`, `o4`, `chatgpt-*`, `gpt-oss-*` and IDs with a vendor or gateway in front.
+- `one-logger`: flags `console` reached through `globalThis`, `window`, `self` or `global`, or behind a cast.
+
+### Rules that no longer report good code
+A suppression may now be unused, or a baseline count too high. Delete the comment, or prune the baseline.
+- `validate-external-data`: a value typed `unknown`, a variable that only goes to a schema, a cast or `.catch()` before
+  the schema, and a Python variable that the next statement validates.
+- `no-silent-config-fallback`: `||` used only as a condition, and `undefined` or `null` as the other value.
+- `no-hardcoded-data-paths`: `/home/x` with nothing after the name, which may be a web route, and `/home/:id/...`.
+- `model-id-registry`: a string that only starts like a model ID, such as `gpt-5-column`.
+- `one-logger`: a `console` or `window` that the file declares itself.
+- `anchored-process-match`: `-u alice` before an anchored pattern.
+
+`deploy-bundle-contents` was a recipe and never a rule, so it moved to
+[docs/recipes](docs/recipes/deploy-bundle-contents.md).
+
+### The project
+- CI runs every check on Linux and macOS.
+- MIT license.
+- The gate's reference is now [docs/gate.md](docs/gate.md), which also lists what the gate cannot stop. A test holds
+  that list to what the agent guard does.
+- `python/run_tests.py` runs each test in its own process and several at once (`--jobs`, `--shard I/N`), and fails when
+  it finds no tests. `LINTEL_TESTS_REQUIRE_TOOLS=1` makes a missing tool a failure.
+
 ## 0.3.1 - 2026-12-23
 
 - `./scripts/check --install` fetches lintel when `.lint-config` is empty, as it is in a fresh clone or linked
