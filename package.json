@@ -2,7 +2,8 @@
   "name": "lintel",
   "version": "0.3.1",
   "private": true,
-  "description": "Shared lint rules (ESLint flat configs, Ruff base, ast-grep rules) that make agent mistakes impossible to merge.",
+  "license": "MIT",
+  "description": "Shared lint rules (ESLint flat configs, Ruff base, ast-grep rules) that catch common coding-agent mistakes at commit and push.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -26,7 +27,8 @@
     "rules",
     "sgconfig.yml",
     "gate",
-    "claude"
+    "claude",
+    "docs"
   ],
   "scripts": {
     "test": "node --test rules/*/rule.test.js tests/*.test.js && ast-grep test && python3 -I python/run_tests.py",
