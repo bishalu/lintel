@@ -1,0 +1,20 @@
+id: no-silent-config-fallback
+valid:
+  - 'port = os.environ["PORT"]'
+  - 'ci = "CI" in os.environ'
+  - 'mode = "dot" if "CI" in os.environ else "spec"'
+  # A missing value stays missing, or the other read fails when unset.
+  - 'port = os.environ["PORT"] if "PORT" in os.environ else None'
+  - 'port = os.environ["A"] if "A" in os.environ else os.environ["B"]'
+  # Other keys and other mappings.
+  - 'port = os.environ["A"] if "B" in os.environ else "x"'
+  - 'port = row["PORT"] if "PORT" in row else "3000"'
+  # A test, not a value.
+  - 'on = os.environ["A"] == "1" if "A" in os.environ else False'
+invalid:
+  - 'port = os.environ["PORT"] if "PORT" in os.environ else "3000"'
+  - 'port = environ[''PORT''] if ''PORT'' in environ else ''3000'''
+  - 'port = int(os.environ["PORT"]) if "PORT" in os.environ else 3000'
+  - 'root = Path(os.environ["ROOT"]).resolve() if "ROOT" in os.environ else Path(".")'
+  - 'port = "3000" if "PORT" not in os.environ else os.environ["PORT"]'
+  - 'listen(os.environ[KEY] if KEY in os.environ else DEFAULT)'

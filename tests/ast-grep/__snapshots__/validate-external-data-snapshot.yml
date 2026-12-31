@@ -110,6 +110,18 @@ snapshots:
       style: primary
       start: 6
       end: 19
+  "raw = json.loads(t)\ntry:\n    x = [Row.model_validate(raw), raw[\"y\"]]\nexcept ValidationError:\n    pass\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\nx = [Row.model_validate(raw), raw[\"y\"]]\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
   "raw = json.loads(t)[\"config\"]\ncfg = Config.model_validate(raw)\n":
     labels:
     - source: json.loads(t)

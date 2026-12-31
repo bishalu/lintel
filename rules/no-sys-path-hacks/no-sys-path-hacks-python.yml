@@ -6,10 +6,28 @@ message: >-
   (uv sync or uv pip install -e .) and run it with uv run python -m pkg.module.
 note: Delete the PYTHONPATH assignment; an installed package needs none.
 url: https://github.com/bishalu/lintel/blob/v0.4.0/rules/no-sys-path-hacks/README.md
+utils:
+  environ-update:
+    any:
+      - pattern: os.environ.update($$$)
+      - pattern: environ.update($$$)
 rule:
   any:
     - pattern: os.environ[$KEY] = $VALUE
     - pattern: environ[$KEY] = $VALUE
+    # os.environ.update(PYTHONPATH=...)
+    - kind: keyword_argument
+      has: {field: name, regex: ^PYTHONPATH$}
+      inside: {kind: argument_list, inside: {matches: environ-update}}
+    # os.environ.update({"PYTHONPATH": ...}) and run(..., env={"PYTHONPATH": ...})
+    - kind: pair
+      has: {field: key, regex: '^[''"]PYTHONPATH[''"]$'}
+      inside:
+        kind: dictionary
+        inside:
+          any:
+            - {kind: argument_list, inside: {matches: environ-update}}
+            - {kind: keyword_argument, has: {field: name, regex: ^env$}}
 constraints:
   KEY:
     regex: ^['"]PYTHONPATH['"]$
