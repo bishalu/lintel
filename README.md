@@ -21,9 +21,9 @@ once, as a rule, and every project that uses it gets the same answer.
 | `process.env.PORT ?? 3000` | [Settings that fail when a value is missing](rules/no-silent-config-fallback/README.md) | JS, TS, Python |
 | `const order = await res.json()` | [A schema check where the data comes in](rules/validate-external-data/README.md) | JS, TS, Python |
 | `"/Users/alice/data/orders.csv"` | [A path that works on other machines](rules/no-hardcoded-data-paths/README.md) | JS, TS, Python |
-| `setTimeout(render, 0)` | [Code that doesn't depend on lucky timing](rules/no-timer-ordering/README.md) | React |
+| `setTimeout(render, 0)` | [Code that says what it's waiting for](rules/no-timer-ordering/README.md) | React |
 | `pkill -f worker` | [A pattern that can't match your editor too](rules/anchored-process-match/README.md) | Shell |
-| `sys.path.insert(0, "..")` | [A package you install](rules/no-sys-path-hacks/README.md) | Python, shell |
+| `sys.path.insert(0, "..")` | [A package you install](rules/no-sys-path-hacks/README.md) | Python |
 | `console.log(order)` | [The project's own logger](rules/one-logger/README.md) | JS, TS, Python |
 | `"claude-haiku-5-5"` in five files | [One list of the models you use](rules/model-id-registry/README.md) (a warning) | JS, TS, Python |
 
@@ -35,7 +35,8 @@ When a check fails, the quickest way out is to switch the check off, and agents 
 too.
 
 1. **It looks for secrets**, such as an API key in the files you're committing.
-2. **It runs the lint rules and your project's own steps**, on exactly what you staged.
+2. **It runs Ruff and the checks you list in `lintel.toml`**, such as ESLint, the shell rules and your tests, on exactly
+   what you staged.
 3. **It refuses new exceptions.** An added `eslint-disable` or `noqa`, or an edit to the lint settings, needs the
    project owner's approval. An exception also needs a reason and an end date.
 4. **It checks again when you push**, so a commit made with `--no-verify` is still caught.
@@ -53,15 +54,15 @@ npm install -D ./.lint-config eslint@9 typescript@5 typescript-eslint
 ```
 
 ```js
-// eslint.config.js
+// eslint.config.mjs
 import node from 'lintel/node';   // or lintel/base, lintel/react, lintel/next, lintel/astro
 
 export default [...node];
 ```
 
-Then run `npx eslint .`. For Python and shell, see [the Python guide](python/README.md). To add the commit check as
-well, start from [repo-template](https://github.com/bishalu/repo-template), which has everything connected, or
-[add it to a project you already have](docs/gate.md#migrating-a-repo).
+Then run `npx eslint src`, or whichever folder your `tsconfig.json` covers. For Python and shell, see
+[the Python guide](python/README.md). To add the commit check as well, follow
+[the setup steps](docs/gate.md#migrating-a-repo).
 
 ## How a mistake becomes a rule
 
