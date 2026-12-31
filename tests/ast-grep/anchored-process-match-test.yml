@@ -6,6 +6,14 @@ valid:
   - 'pkill -F run/train.pid'
   - 'pgrep python'
   - "pgrep -f '^python -m app.train' -u alice"
+  - 'pkill train'
+  - 'pgrep -x worker'
+  - 'echo "pkill -f train"'
+  - 'grep -f patterns.txt run.log'
+  - 'pgrep -f ^python'
+  - 'pkill --signal TERM -F run/train.pid'
+  - 'pgrep -u alice -f ''^python -m app.train'''
+  - 'pkill --signal TERM -f ''^python -m app.train'''
 invalid:
   - 'pgrep -f worker >/dev/null || bash scripts/worker.sh 8'
   - |

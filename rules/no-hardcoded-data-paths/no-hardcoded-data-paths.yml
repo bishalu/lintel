@@ -10,7 +10,7 @@ ignores:
   - "**/settings.py"
 rule:
   kind: string
-  regex: ^[a-zA-Z]*("""|'''|"|')(/home/[^/]+|/root/|/mnt/[a-z]|/Users/[^/]+|~/|[A-Za-z]:[\\/])
+  regex: ^[a-zA-Z]*("""|'''|"|')(/home/[^/\s:]+/|/root/|/mnt/[a-z]|/Users/[^/\s:]+/|~/|[A-Za-z]:[\\/])
   not:
     inside:
       kind: expression_statement

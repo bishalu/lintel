@@ -3,8 +3,20 @@ valid:
   - '"""Reads from /home/<user>/data by default."""'
   - 'P = settings.data_root / "catalog.json"'
   - 'R = "./data/x"'
+  # Known false positive: web routes with one segment, or a route parameter.
+  - 'R = "/home/dashboard"'
+  - 'R = ''/Users/profile'''
+  - 'R = "/home/:section/items"'
+  - |
+    T = """/home/dashboard shows
+    a/b tests"""
 invalid:
   - 'CATALOG = Path("/home/alice/projects/app/data/catalog.json")'
   - 'CKPT = "/mnt/d/experiments/best.pt"'
   - 'OUT = f"~/outputs/{run}"'
   - 'WIN = "C:\\Users\\alice\\data"'
+  - 'P = "/home/alice/data"'
+  - 'P = "/Users/me/x"'
+  - 'P = f"/home/{user}/data"'
+  # Known limit: a deep web route looks the same as a home directory.
+  - 'R = "/home/dashboard/settings"'

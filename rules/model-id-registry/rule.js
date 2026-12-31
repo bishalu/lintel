@@ -1,9 +1,9 @@
 import { docsUrl, fileMatches, globsOption, isModuleSpecifier } from '../../lib/shared.js';
 
 const NAME = 'model-id-registry';
-// Provider model-ID shapes: Anthropic API/Bedrock, Gemini, OpenAI. A version digit is required so CSS
-// classes like "claude-panel" don't match.
-export const MODEL_ID = /^(?:(?:us|eu|apac|global)\.)?(?:anthropic\.)?claude-[a-z0-9.-]*\d|^gemini-\d|^gpt-\d|^o\d-(?:mini|pro)/;
+// The whole string has to be a model ID: an optional region and vendor or gateway prefix, a family with a version digit
+// (so the CSS class "claude-panel" does not match), then only suffixes that model names use (so "gpt-5-column" does not).
+export const MODEL_ID = new RegExp(String.raw`^(?:(?:us|eu|apac|global|jp|au)\.)?(?:(?:anthropic|openai|google|gemini|models|openrouter|vertex_ai|bedrock|azure)[/:.])*(?:claude-(?:[a-z]+-)?v?\d+(?:\.\d+)*[a-z]?|gemini-\d+(?:\.\d+)*[a-z]?|(?:chat)?gpt-\d+(?:\.\d+)*[a-z]?|gpt-oss-\d+(?:\.\d+)*[a-z]?|o\d-(?:mini|pro)|o[134])(?:-(?:mini|nano|lite|pro|max|ultra|flash|turbo|codex|chat|latest|preview|exp|thinking|fast|instruct|vision|image|audio|realtime|live|native|dialog|tts|transcribe|diarize|search|deep|research|computer|use|customtools|opus|sonnet|haiku|v?\d+(?:\.\d+)*[a-z]?))*(?:[:@][a-z0-9.-]+)?(?:\[1m\])?$`);
 
 /** @type {import('eslint').Rule.RuleModule} */
 export default {

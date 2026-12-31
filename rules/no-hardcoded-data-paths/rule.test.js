@@ -10,6 +10,11 @@ ruleTester.run('no-hardcoded-data-paths', rule, {
     "import { cn } from '~/lib/utils';",
     "export { Button } from '~/components/ui/button';",
     "const mod = await import('~/lib/heavy');",
+    // Known false positive: web routes with one segment, or a route parameter.
+    "router.push('/home/dashboard');",
+    "const href = `/Users/profile`;",
+    "app.get('/home/:section/items', list);",
+    "const help = '/home/dashboard shows a/b tests';",
     // Allowed in the settings module, where DATA_ROOT's default is declared once.
     { code: "export const DATA_ROOT = z.string().default('/mnt/d/data');", filename: 'src/config/settings.ts',
       options: [{ settingsFiles: ['**/config/settings.ts'] }] },
@@ -22,5 +27,10 @@ ruleTester.run('no-hardcoded-data-paths', rule, {
     { code: "const out = '~/outputs/run1';", errors: [{ messageId: 'path' }] },
     { code: "const p = 'C:\\\\Users\\\\me\\\\data';", errors: [{ messageId: 'path' }] },
     { code: "const p = `/Users/me/data/${name}`;", errors: [{ messageId: 'path' }] },
+    { code: "const p = '/home/alice/data';", errors: [{ messageId: 'path' }] },
+    { code: "const p = '/Users/me/x';", errors: [{ messageId: 'path' }] },
+    { code: "const p = `/home/alice/${name}`;", errors: [{ messageId: 'path' }] },
+    // Known limit: a deep web route looks the same as a home directory.
+    { code: "router.push('/home/dashboard/settings');", errors: [{ messageId: 'path' }] },
   ],
 });

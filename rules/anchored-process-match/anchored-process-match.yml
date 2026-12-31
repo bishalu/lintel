@@ -16,7 +16,12 @@ utils:
       - kind: simple_expansion
       - kind: expansion
     not:
-      regex: ^-
+      any:
+        - regex: ^-
+        # The value of an option, as in `-u alice`, is not the pattern.
+        - follows:
+            kind: word
+            regex: ^(-[a-z]*[uUgGPstdFr]|--(signal|euid|uid|group|pgroup|parent|session|terminal|delimiter|pidfile|ns|nslist|runstates))$
 rule:
   kind: command
   all:

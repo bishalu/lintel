@@ -6,9 +6,72 @@ valid:
   - 'rows = ROWS.validate_python(json.load(f))'
   - 's = json.dumps(obj)'
   - 'copy = json.loads(json.dumps(state))'
+  # Known false positive: the next statement validates the variable.
+  - |
+    raw = json.loads(t)
+    cfg = Config.model_validate(raw)
+  - |
+    def load(t):
+        raw = json.loads(t)
+        return Config.model_validate(raw)
+  - |
+    async def load(resp):
+        raw: object = await resp.json()
+        # A comment is not a statement.
+        return Config.model_validate(raw)
+  - |
+    raw = json.loads(t)
+    try:
+        cfg = Config.model_validate(raw)
+    except ValidationError:
+        raise SystemExit(1)
+  - |
+    with path.open() as f:
+        raw = json.load(f)  # closed before it is used
+    rows = ROWS.validate_python(raw)
+  # JSON inside JSON: the outer json.loads is the one that is checked.
+  - 'cfg = Config.model_validate(json.loads(json.loads(t)))'
+  - 'from json import JSONDecodeError, dumps'
+  - 'from .json import loads'
+  - 'from orjson import loads'
 invalid:
   - 'cfg = json.loads(path.read_text())'
   - 'data = resp.json()'
   - 'rows = json.load(f)'
   - 'data = await resp.json()'
   - 'cfg = Config.model_validate(fix(json.loads(text)))'
+  # Known false negative: the calls are plain `loads(...)`, which this rule cannot tell from other functions.
+  - 'from json import loads'
+  - 'from json import dumps, load as read_json'
+  - |
+    from json import (
+        dumps,
+        loads,
+    )
+  # Something else is validated, or the raw value is used first.
+  - |
+    raw = json.loads(t)
+    cfg = Config.model_validate(other)
+  - |
+    raw = json.loads(t)
+    print(raw["id"])
+    cfg = Config.model_validate(raw)
+  - |
+    raw = json.loads(t)
+    if raw["id"]:
+        cfg = Config.model_validate(raw)
+  - |
+    raw = json.loads(t)
+    cfg = Config.model_validate(raw["config"])
+  - |
+    raw = json.loads(t)["config"]
+    cfg = Config.model_validate(raw)
+  - |
+    raw = fix(json.loads(t))
+    cfg = Config.model_validate(raw)
+  - |
+    self.raw = json.loads(t)
+    cfg = Config.model_validate(self.raw)
+  - |
+    raw = json.loads(t)
+    cfg = Config.model_validate(defaults, raw)

@@ -3,8 +3,8 @@
 **Why.** An evaluation script read `Path("/home/alice/projects/app/data/catalog.json")`. It ran on one machine
 only, and moving the data to another drive became a code change.
 
-**Flags.** String literals starting with `/home/<user>`, `/root/`, `/mnt/<x>`, `/Users/<user>`, `~/`, or a Windows
-drive, including f-strings. Docstrings are ignored. Files named `settings.py` are exempt. The rule does not decide
+**Flags.** String literals starting with `/home/<user>/`, `/root/`, `/mnt/<x>`, `/Users/<user>/`, `~/`, or a Windows
+drive, including template literals and f-strings. Docstrings and JS module specifiers are ignored. Files named `settings.py` are exempt. The rule does not decide
 which drive is right.
 
 **Instead.** Declare roots once, as validated settings, and join onto them:
@@ -18,3 +18,10 @@ CATALOG = settings.data_root / "catalog.json"
 
 Settings that live in another file: give that file a file-level `ast-grep-ignore: no-hardcoded-data-paths` with a
 `reason=`. ESLint option: `settingsFiles`.
+
+**Known limits.**
+
+- A web route with two or more segments, such as `/home/dashboard/settings`, looks the same as a home directory and is
+  flagged. Rename the route, or suppress it with a reason.
+- A bare home directory with nothing after it (`/home/alice`) is not flagged, because `/home/dashboard` is a web route.
+- Only the start of the string is read, so `file:///home/alice/data` is not flagged.

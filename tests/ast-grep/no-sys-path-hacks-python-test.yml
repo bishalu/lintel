@@ -2,6 +2,10 @@ id: no-sys-path-hacks-python
 valid:
   - 'print(os.environ["PYTHONPATH"])'
   - 'os.environ["MODE"] = "test"'
+  - 'os.environ.pop("PYTHONPATH", None)'
+  - 'del os.environ["PYTHONPATH"]'
+  - 'same = os.environ["PYTHONPATH"] == ROOT'
+  - 'settings["PYTHONPATH"] = ROOT'
 invalid:
   - "os.environ['PYTHONPATH'] = ROOT"
   - 'environ["PYTHONPATH"] = ROOT'

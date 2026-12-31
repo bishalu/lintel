@@ -1,4 +1,6 @@
-# deploy-bundle-contents (test pattern, not a lint rule)
+# Recipe: test what the deploy bundle contains
+
+This is a test to copy into a repo. lintel does not ship a rule for it.
 
 **Why.** An unanchored directory pattern in `.gcloudignore` (e.g. `data/`) also matches `src/pkg/data/`, so real
 source code silently left the deploy bundle. The service deployed and then failed at import time.

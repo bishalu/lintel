@@ -18,6 +18,30 @@ snapshots:
       style: primary
       start: 6
       end: 24
+  P = "/Users/me/x":
+    labels:
+    - source: "\"/Users/me/x\""
+      style: primary
+      start: 4
+      end: 17
+  P = "/home/alice/data":
+    labels:
+    - source: "\"/home/alice/data\""
+      style: primary
+      start: 4
+      end: 22
+  "P = f\"/home/{user}/data\"":
+    labels:
+    - source: f"/home/{user}/data"
+      style: primary
+      start: 4
+      end: 24
+  R = "/home/dashboard/settings":
+    labels:
+    - source: "\"/home/dashboard/settings\""
+      style: primary
+      start: 4
+      end: 30
   "WIN = \"C:\\\\Users\\\\alice\\\\data\"":
     labels:
     - source: "\"C:\\\\Users\\\\alice\\\\data\""
