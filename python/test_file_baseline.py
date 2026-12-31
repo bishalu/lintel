@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gate_fixture import missing_tool
+
 SCRIPT = Path(__file__).with_name("file_baseline.py")
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ".lintel-baseline.json"
@@ -30,9 +32,10 @@ def tools_cached():
                for pin, cmd in (("ast-grep-cli==0.51.3", "ast-grep"), ("shellcheck-py==0.11.0.1", "shellcheck")))
 
 
-@unittest.skipUnless(tools_cached(), "uvx with ast-grep-cli 0.51.3 and shellcheck-py 0.11.0.1 cached is needed")
 class FileBaseline(unittest.TestCase):
     def setUp(self):
+        if not tools_cached():
+            missing_tool(self, "uvx with ast-grep-cli 0.51.3 and shellcheck-py 0.11.0.1 cached is needed")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name)

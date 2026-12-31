@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gate_fixture import missing_tool
+
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "py"
 
 
@@ -20,7 +22,7 @@ class RuffBase(unittest.TestCase):
     def test_base_flags_each_category_with_fix_messages(self):
         cmd = ruff_command()
         if cmd is None:
-            self.skipTest("ruff/uvx not installed")
+            missing_tool(self, "ruff/uvx not installed")
         out = subprocess.run([*cmd, "check", "--output-format", "json", "--no-cache", "bad_module.py"],
                              cwd=FIXTURES, capture_output=True, text=True)
         diagnostics = json.loads(out.stdout)
@@ -40,7 +42,7 @@ class BannedApis(unittest.TestCase):
     def setUp(self):
         self.cmd = ruff_command()
         if self.cmd is None:
-            self.skipTest("ruff/uvx not installed")
+            missing_tool(self, "ruff/uvx not installed")
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
         (self.dir / "ruff.toml").write_text(f'extend = "{ROOT / "python" / "ruff-base.toml"}"\n')
@@ -127,7 +129,7 @@ class SizeCaps(unittest.TestCase):
     def test_statement_cap_is_80(self):
         cmd = ruff_command()
         if cmd is None:
-            self.skipTest("ruff/uvx not installed")
+            missing_tool(self, "ruff/uvx not installed")
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         (tmp / "ruff.toml").write_text(f'extend = "{ROOT / "python" / "ruff-base.toml"}"\n')

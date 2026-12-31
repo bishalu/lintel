@@ -1,161 +1,18 @@
-"""The gate end to end: a fixture lintel (built from this checkout) pinned by a fixture repo through the stub, driven by
-the real hooks. Secret cases need gitleaks 8.30.1 on PATH; without it a stand-in that finds nothing is used and they
-skip."""
+"""The gate end to end, driven by the real hooks (gate_fixture.py): both tiers, pin bumps, installs and what it refuses to
+run without. test_gate_secrets.py has the secret scan, worktree and hook cases."""
 
 import json
 import os
 import shutil
 import subprocess
-import tempfile
+import sys
 import unittest
 from pathlib import Path
 
-LINTEL = Path(__file__).resolve().parents[1]
-SHIPPED = ("gate", "claude", "python", "rules", "package.json")
-# A made-up AWS key pair for gitleaks to find, joined at runtime so no scanner flags this source file.
-KEY_ID = "AKIA" + "Z7QF3LHXN2BP4K6M"
-SECRET_KEY = "q8Vt3nR2xL9pK4mW7sZ1" + "yB6cJ0hF5dG3aE8uT2iO"
-SECRET = f"aws_access_key_id = {KEY_ID}\naws_secret_access_key = {SECRET_KEY}\n"
-REAL_GITLEAKS = shutil.which("gitleaks") if shutil.which("gitleaks") else None
-if REAL_GITLEAKS and subprocess.run([REAL_GITLEAKS, "version"], capture_output=True, text=True).stdout.strip() != "8.30.1":
-    REAL_GITLEAKS = None
-FAKE_GITLEAKS = '#!/bin/sh\n[ "$1" = version ] && { echo 8.30.1; exit 0; }\nexit 0\n'
-CONFIG = '[gate]\nruff = false\ndoc_check = "changed"\n'
-ZERO = "0" * 40
+from gate_fixture import CONFIG, REAL_GITLEAKS, SECRET, SECRET_KEY, ZERO, GateFixture, gate_bash, missing_tool
 
 
-def git(cwd, *args, env=None, check=True):
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
-    if check and run.returncode != 0:
-        raise AssertionError(f"git {' '.join(args)} failed: {run.stdout}{run.stderr}")
-    return run.stdout.strip()
-
-
-class Gate(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        """One fixture lintel release, built from this checkout and cloned by each test."""
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.template = Path(tmp.name) / "lintel"
-        cls.template.mkdir()
-        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_AUTHOR_NAME": "t",
-               "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        for name in SHIPPED:
-            src = LINTEL / name
-            if src.is_dir():
-                shutil.copytree(src, cls.template / name, ignore=shutil.ignore_patterns("__pycache__", "test_*"))
-            else:
-                shutil.copy2(src, cls.template / name)
-        git(cls.template, "init", "-q", env=env)
-        git(cls.template, "add", "-A", env=env)
-        git(cls.template, "commit", "-q", "-m", "v0.3.0", env=env)
-        git(cls.template, "tag", "-a", "v0.3.0", "-m", "v0.3.0", env=env)
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        if REAL_GITLEAKS:
-            (self.bin / "gitleaks").symlink_to(REAL_GITLEAKS)
-        else:
-            (self.bin / "gitleaks").write_text(FAKE_GITLEAKS)
-            (self.bin / "gitleaks").chmod(0o755)
-        self.env = {k: v for k, v in os.environ.items()
-                    if k != "LINTEL_OWNER" and not k.startswith(("GIT_", "PRE_COMMIT_"))}
-        self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_NOSYSTEM="1",
-                        HOME=str(self.tmp), GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"))
-        (self.tmp / "gitconfig").write_text("[protocol \"file\"]\n\tallow = always\n[init]\n\tdefaultBranch = main\n")
-        self.lintel = self.tmp / "lintel"
-        git(self.tmp, "clone", "-q", str(self.template), str(self.lintel), env=self.env)
-        self.v1 = git(self.lintel, "rev-parse", "HEAD", env=self.env)
-        self.dir = self.tmp / "repo"
-        self.remote = self.tmp / "remote.git"
-        git(self.tmp, "init", "-q", "--bare", str(self.remote), env=self.env)
-        self.make_repo(self.dir)
-
-    # fixtures
-
-    def release(self, tag, edit=None):
-        """A new fixture lintel release: the last one, optionally edited, committed and tagged."""
-        if edit:
-            edit(self.lintel)
-        git(self.lintel, "add", "-A", env=self.env)
-        git(self.lintel, "commit", "-q", "--allow-empty", "-m", tag, env=self.env)
-        git(self.lintel, "tag", "-a", tag, "-m", tag, env=self.env)
-        return git(self.lintel, "rev-parse", "HEAD", env=self.env)
-
-    def make_repo(self, path, config=CONFIG):
-        path.mkdir()
-        self.git("init", "-q", cwd=path)
-        self.git("remote", "add", "origin", str(self.remote), cwd=path)
-        self.git("submodule", "add", "-q", str(self.lintel), ".lint-config", cwd=path)
-        self.git("-C", ".lint-config", "checkout", "-q", self.v1, cwd=path)
-        (path / "scripts").mkdir()
-        shutil.copy2(self.lintel / "gate" / "stub-check", path / "scripts" / "check")
-        (path / ".claude" / "hooks").mkdir(parents=True)
-        shutil.copy2(self.lintel / "claude" / "guard_bash.py", path / ".claude" / "hooks" / "guard_bash.py")
-        (path / "sgconfig.yml").write_text("ruleDirs:\n  - .lint-config/rules\nlanguageGlobs:\n  bash: [check]\n")
-        (path / "lintel.toml").write_text(config)
-        (path / "AGENTS.md").write_text("# AGENTS.md\n\nSee [docs](docs/a.md).\n")
-        (path / "docs").mkdir()
-        (path / "docs" / "a.md").write_text("# A\n")
-        (path / "app.py").write_text("x = 1\n")
-        self.git("add", "-A", cwd=path)
-        self.git("commit", "-q", "--no-verify", "-m", "adopt the lintel gate", cwd=path)
-        self.install_hooks(path)
-
-    def install_hooks(self, path):
-        hooks = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "hooks", cwd=path))
-        hooks.mkdir(exist_ok=True)
-        for hook in ("pre-commit", "pre-push"):
-            shutil.copy2(path / ".lint-config" / "gate" / "hooks" / hook, hooks / hook)
-
-    def git(self, *args, cwd=None, check=True, **env):
-        return git(cwd or self.dir, *args, env={**self.env, **env}, check=check)
-
-    def run_git(self, *args, cwd=None, **env):
-        return subprocess.run(["git", *args], cwd=cwd or self.dir, capture_output=True, text=True,
-                              env={**self.env, **env})
-
-    def write(self, name, text, cwd=None):
-        path = (cwd or self.dir) / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-    def commit(self, message="change", *paths, cwd=None, **env):
-        self.git("add", "-A", *paths, cwd=cwd)
-        return self.run_git("commit", "-q", "-m", message, cwd=cwd, **env)
-
-    def check(self, *args, cwd=None, stdin=None, **env):
-        return subprocess.run([str((cwd or self.dir) / "scripts" / "check"), *args], cwd=cwd or self.dir,
-                              capture_output=True, text=True, input=stdin, env={**self.env, **env})
-
-    def assertRefused(self, result, *texts):
-        out = result.stdout + result.stderr
-        self.assertNotEqual(result.returncode, 0, out)
-        for text in texts:
-            self.assertIn(text, out)
-
-    def assertAccepted(self, result, *texts):
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        for text in texts:
-            self.assertIn(text, out)
-
-    def bump(self, edit=None, tag="v0.3.1", revendor=True):
-        """Bump the fixture repo's pin to a new release; returns the release's commit."""
-        new = self.release(tag, edit)
-        self.git("-C", ".lint-config", "fetch", "-q", "origin")
-        self.git("-C", ".lint-config", "checkout", "-q", new)
-        if revendor:
-            shutil.copy2(self.dir / ".lint-config" / "claude" / "guard_bash.py",
-                         self.dir / ".claude" / "hooks" / "guard_bash.py")
-        return new
-
+class Gate(GateFixture):
     # commit tier
 
     def test_a_clean_commit_passes(self):
@@ -164,7 +21,7 @@ class Gate(unittest.TestCase):
 
     def test_a_staged_secret_is_refused_and_not_printed(self):
         if not REAL_GITLEAKS:
-            self.skipTest("gitleaks 8.30.1 is not on PATH")
+            missing_tool(self, "gitleaks 8.30.1 is not on PATH")
         self.write("creds.txt", SECRET)
         result = self.commit()
         self.assertRefused(result, "gitleaks found a secret", "creds.txt")
@@ -241,6 +98,107 @@ class Gate(unittest.TestCase):
         self.assertAccepted(self.commit("drop the config", LINTEL_OWNER="1"))
         self.write("b.py", "y = 2\n")
         self.assertAccepted(self.commit(), "the gate runs with its defaults", "All checks passed")
+
+    def test_nothing_staged_passes(self):
+        self.assertAccepted(self.check(), "All checks passed")
+
+    # what it runs on
+
+    def test_the_gate_runs_under_the_bash_the_tests_name(self):
+        """Or a run meant for a Mac's bash 3.2 would prove nothing about it."""
+        self.write("lintel.toml", CONFIG + '\n[[gate.step]]\nname = "bash"\nrun = ["bash", "-c", "echo $BASH_VERSION"]\n')
+        version = subprocess.run([gate_bash(), "-c", "echo $BASH_VERSION"], capture_output=True, text=True).stdout.strip()
+        self.assertAccepted(self.commit("config", LINTEL_OWNER="1"), f"\n{version}\n")
+
+    def test_an_engine_that_crashes_is_not_a_pass(self):
+        """bash 3.2 exits 0 when an unbound variable stops a `set -e` script that has an EXIT trap, as the engine is."""
+        def edit(d):
+            engine = d / "gate" / "check"
+            engine.write_text(engine.read_text().replace("\ncommit_tier() {\n", '\ncommit_tier() {\n  echo "$no_such"\n'))
+        self.bump(edit)
+        self.assertRefused(self.commit("bump to a broken release", LINTEL_OWNER="1"), "no_such: unbound variable")
+
+    def fake_tool(self, name, script):
+        """name first on PATH, as a shell script."""
+        fakes = self.tmp / "fakes"
+        fakes.mkdir(exist_ok=True)
+        (fakes / name).write_text(f"#!/bin/sh\n{script}\n")
+        (fakes / name).chmod(0o755)
+        return {"PATH": f"{fakes}:{self.env['PATH']}"}
+
+    def assertNeeds(self, env, *texts):
+        """Each way into the gate is refused in one line that says what to install."""
+        self.write("b.py", "y = 2\n")
+        self.git("add", "b.py")
+        for args in ((), ("--pre-push",), ("--install",)):
+            with self.subTest(args):
+                result = self.check(*args, **env)
+                self.assertRefused(result, *texts)
+                out = result.stdout + result.stderr
+                self.assertNotIn("Traceback", out)
+                self.assertEqual(out.count("The lintel gate needs"), 1, out)
+
+    def test_an_old_python_is_refused_and_named(self):
+        """The stand-in answers as 3.9 and fails, as 3.9 does, on lintel's own scripts."""
+        old = (f'if [ "$2" = -c ]; then exec "{sys.executable}" -I -c "import sys; sys.version_info = (3, 9, 6); '
+               'exec(sys.argv[1])" "$3"; fi\n'
+               "echo \"Traceback (most recent call last): No module named 'tomllib'\" >&2; exit 1")
+        env = self.fake_tool("python3", old)
+        self.assertNeeds(env, "Python 3.11 or later", "found 3.9", "Install it")
+        self.assertRefused(self.run_git("commit", "-q", "-m", "through the hook", **env), "Python 3.11 or later")
+
+    def test_an_old_git_is_refused_and_named(self):
+        """By hand only: git puts its own directory first on a hook's PATH, so a hook never sees the stand-in."""
+        real = shutil.which("git")
+        old = f'[ "$1" = --version ] && {{ echo "git version 2.34.1"; exit 0; }}\nexec "{real}" "$@"'
+        self.assertNeeds(self.fake_tool("git", old), "git 2.38 or later", "found git version 2.34.1", "Install it")
+
+    def test_a_missing_uvx_is_refused_and_named(self):
+        for name in ("python3", "git"):  # in case they sit beside uvx
+            (self.bin / name).symlink_to(shutil.which(name))
+        without = [d for d in self.env["PATH"].split(os.pathsep) if not (Path(d) / "uvx").exists()]
+        self.assertNeeds({"PATH": os.pathsep.join(without)}, "uvx on PATH", "Install uv")
+
+    # the gitleaks download
+
+    def install_with_download(self, system, machine, curl):
+        """--install with no gitleaks on PATH, on a machine uname describes, with curl's body faked."""
+        (self.bin / "gitleaks").unlink()
+        self.fake_uvx()
+        self.fake_tool("gitleaks", "echo 0.0.0")  # one on the real PATH would do, so an unusable one hides it
+        self.fake_tool("uname", f'[ "$1" = -s ] && echo {system} || echo {machine}')
+        return self.check("--install", **self.fake_tool("curl", f'out="$3"; echo "asked for $4"; {curl}'))
+
+    def downloads(self):
+        return sorted(p.name for p in (self.dir / ".git" / "lintel-tools").rglob("*") if p.is_file())
+
+    def refuses_a_wrong_archive(self, system, machine, asset):
+        result = self.install_with_download(system, machine, 'echo "not gitleaks" > "$out"')
+        self.assertRefused(result, "failed its checksum, so it was deleted",
+                           f"/releases/download/v8.30.1/gitleaks_8.30.1_{asset}.tar.gz")
+        self.assertNotIn("Installed.", result.stdout)
+        self.assertEqual(self.downloads(), [])
+
+    def test_install_refuses_a_wrong_archive_on_an_arm_mac(self):
+        self.refuses_a_wrong_archive("Darwin", "arm64", "darwin_arm64")
+
+    def test_install_refuses_a_wrong_archive_on_an_intel_mac(self):
+        self.refuses_a_wrong_archive("Darwin", "x86_64", "darwin_x64")
+
+    def test_install_refuses_a_wrong_archive_on_arm_linux(self):
+        self.refuses_a_wrong_archive("Linux", "aarch64", "linux_arm64")
+
+    def test_install_refuses_a_wrong_archive_on_x64_linux(self):
+        self.refuses_a_wrong_archive("Linux", "x86_64", "linux_x64")
+
+    def test_install_deletes_a_partial_download_and_fails(self):
+        result = self.install_with_download("Linux", "x86_64", 'echo half > "$out"; exit 18')
+        self.assertRefused(result, "Could not download gitleaks_8.30.1_linux_x64.tar.gz")
+        self.assertEqual(self.downloads(), [])
+
+    def test_install_on_an_unknown_platform_names_the_version_to_install(self):
+        result = self.install_with_download("FreeBSD", "riscv64", "exit 0")
+        self.assertRefused(result, "No pinned gitleaks download for FreeBSD-riscv64", "Install gitleaks 8.30.1")
 
     # lintel resolution
 
@@ -370,8 +328,8 @@ class Gate(unittest.TestCase):
                            "not a published lintel release")
         self.git("config", "-f", ".gitmodules", "submodule..lint-config.url", str(self.tmp / "offline"), cwd=repo)
         self.git("add", ".gitmodules", cwd=repo)
-        self.assertAccepted(self.run_git("commit", "-q", "-m", "offline", LINTEL_OWNER="1", cwd=repo),
-                            "could not reach")
+        self.assertRefused(self.run_git("commit", "-q", "-m", "offline", LINTEL_OWNER="1", cwd=repo),
+                           "Could not read the tags")
 
     def test_a_base_pin_from_v0_3_without_a_judge_fails_closed(self):
         self.bump(lambda d: (d / "gate" / "judge").unlink(), tag="v0.3.1")
@@ -408,7 +366,14 @@ class Gate(unittest.TestCase):
         self.git("config", "-f", ".gitmodules", "submodule..lint-config.url", str(self.tmp / "offline"))
         self.git("add", ".gitmodules")
         result = self.run_git("commit", "-q", "-m", "bump offline", LINTEL_OWNER="1")
-        self.assertAccepted(result, "could not reach")
+        self.assertRefused(result, "Could not read the tags", "get online")
+
+    def test_an_unchanged_pin_needs_no_network(self):
+        self.publish()
+        self.lintel.rename(self.tmp / "gone")
+        self.write("b.py", "y = 2\n")
+        self.assertAccepted(self.commit(), "All checks passed")
+        self.assertAccepted(self.push("main"), "All checks passed")
 
     # hooks
 
@@ -424,25 +389,11 @@ class Gate(unittest.TestCase):
         self.assertAccepted(self.check("--install", PATH=f"{self.fake_uvx()}:{self.env['PATH']}"), "Installed")
         self.assertAccepted(self.commit(), "All checks passed")
 
-    def fake_uvx(self):
-        fakes = self.tmp / "fakes"
-        fakes.mkdir(exist_ok=True)
-        (fakes / "uvx").write_text("#!/bin/sh\necho fake\n")
-        (fakes / "uvx").chmod(0o755)
-        return fakes
-
     # push tier
-
-    def push(self, *args, cwd=None, **env):
-        return self.run_git("push", "-q", "origin", *args, cwd=cwd, **env)
-
-    def publish(self):
-        """The first push: adopting the gate is itself an owner change."""
-        self.assertAccepted(self.push("main", LINTEL_OWNER="1"))
 
     def test_a_pushed_secret_is_refused(self):
         if not REAL_GITLEAKS:
-            self.skipTest("gitleaks 8.30.1 is not on PATH")
+            missing_tool(self, "gitleaks 8.30.1 is not on PATH")
         self.publish()
         self.write("creds.txt", SECRET)
         self.git("add", "-A")
@@ -489,13 +440,6 @@ class Gate(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "gate edit")
         self.assertRefused(self.push("clean", "edits-the-gate"), "scripts/gate/x.py", "LINTEL_OWNER=1")
         self.assertRefused(self.push("edits-the-gate", "clean"), "scripts/gate/x.py", "LINTEL_OWNER=1")
-
-    def install_gitleaks(self):
-        """gitleaks where --install puts it, for the hook's ungated path, which has no pin to read a version from."""
-        tools = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "lintel-tools"
-        (tools / "gitleaks-8.30.1").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.bin / "gitleaks", tools / "gitleaks-8.30.1" / "gitleaks")
-        return tools
 
     def test_a_commit_that_removes_the_gate_needs_the_owner_at_push(self):
         self.publish()
@@ -634,6 +578,16 @@ class Gate(unittest.TestCase):
         self.write("docs/caf\u00e9 [1].md", "[ok](a.md)\n")
         self.write("na\u00efve.py", "n = 1\n")
         self.assertAccepted(self.commit("non-ASCII and glob characters in names"), "All checks passed")
+
+    def test_export_mode_checks_every_doc_when_asked_to(self):
+        self.write("lintel.toml", '[gate]\nruff = false\ncommit_tree = "export"\ndoc_check = "tree"\n')
+        self.write("CLAUDE.md", "@AGENTS.md\n")
+        self.assertAccepted(self.commit("export mode", LINTEL_OWNER="1"), "All checks passed")
+        self.git("rm", "-q", "docs/a.md")
+        self.assertRefused(self.run_git("commit", "-q", "-m", "AGENTS.md still links it"), "AGENTS.md", "docs/a.md")
+        self.git("reset", "-q", "--hard")
+        self.write("docs/b.md", "[dead](nowhere.md)\n")
+        self.assertRefused(self.commit("dead link"), "docs/b.md", "nowhere.md")
 
 
 if __name__ == "__main__":
