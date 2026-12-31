@@ -1,4 +1,4 @@
-import { definitionOf, docsUrl, isGlobalValue, isWrapper, memberName, unwrap } from '../../lib/shared.js';
+import { definitionOf, docsUrl, importSource, isGlobalValue, isWrapper, memberName, unwrap } from '../../lib/shared.js';
 
 const NAME = 'validate-external-data';
 const SCHEMA_METHODS = new Set(['parse', 'safeParse', 'parseAsync', 'safeParseAsync']);
@@ -27,7 +27,7 @@ const PARSING_MODULES = new Set(['path', 'path/posix', 'path/win32', 'url', 'que
 
 /** The module a variable was imported or required from. */
 const moduleOf = (definition) => {
-  if (definition?.type === 'ImportBinding') return definition.parent.source.value;
+  if (definition?.type === 'ImportBinding') return importSource(definition);
   const init = definition?.type === 'Variable' ? definition.node.init : undefined;
   return init?.type === 'CallExpression' && init.callee.name === 'require' ? init.arguments[0]?.value : undefined;
 };

@@ -1,4 +1,4 @@
-import { definitionOf, docsUrl, fileMatches, globsOption, isGlobal, isGlobalValue, isWrapper, memberName, unwrap } from '../../lib/shared.js';
+import { definitionOf, docsUrl, fileMatches, globsOption, importSource, isGlobal, isGlobalValue, isWrapper, memberName, unwrap } from '../../lib/shared.js';
 
 const NAME = 'no-silent-config-fallback';
 
@@ -11,8 +11,15 @@ const CONVERSIONS = new Set(['Number', 'String', 'parseInt', 'parseFloat']);
 const PROCESS = new Set(['process']);
 const BOOLEAN = new Set(['Boolean']);
 
-const isProcess = (node, sourceCode) =>
-  (node?.type === 'Identifier' && node.name === 'process') || isGlobalValue(node, PROCESS, sourceCode);
+const PROCESS_MODULES = new Set(['process', 'node:process']);
+
+/** `process`, `globalThis.process`, or the name a file imports the whole module under. */
+const isProcess = (node, sourceCode) => {
+  if (node?.type !== 'Identifier') return isGlobalValue(node, PROCESS, sourceCode);
+  if (node.name === 'process') return true;
+  const definition = definitionOf(node, sourceCode);
+  return definition?.type === 'ImportBinding' && definition.node.type !== 'ImportSpecifier' && PROCESS_MODULES.has(importSource(definition));
+};
 
 /** `process.env`, or a name for it: `const env = process.env`, `const { env } = process`, `import { env } from 'process'`. */
 const isEnv = (wrapped, sourceCode) => {
@@ -21,7 +28,7 @@ const isEnv = (wrapped, sourceCode) => {
   if (node?.type !== 'Identifier') return false;
   const definition = definitionOf(node, sourceCode);
   if (definition?.type === 'ImportBinding') {
-    return definition.node.imported?.name === 'env' && ['process', 'node:process'].includes(definition.parent.source.value);
+    return definition.node.imported?.name === 'env' && PROCESS_MODULES.has(importSource(definition));
   }
   if (definition?.type !== 'Variable' || definition.parent.kind !== 'const') return false;
   const { id, init } = definition.node;
@@ -125,7 +132,11 @@ export default {
     const report = (node) => context.report({ node, messageId: 'fallback' });
     return {
       LogicalExpression(node) {
-        if (!isFallback(node) || isInnerPart(node) || isCondition(node, sourceCode)) return;
+        if (!isFallback(node) || isInnerPart(node)) return;
+        // With `??` a literal decides the condition when the variable is unset, and an assignment sets the default.
+        const right = unwrap(node.right);
+        const decides = (node.operator === '??' && right.type === 'Literal') || right.type === 'AssignmentExpression';
+        if (!decides && isCondition(node, sourceCode)) return;
         if (hasDefault(node, sourceCode)) report(node);
       },
       AssignmentExpression(node) {

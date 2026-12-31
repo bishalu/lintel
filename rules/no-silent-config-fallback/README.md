@@ -58,7 +58,9 @@ A repo whose settings module is not named `settings.py` adds its own Ruff line,
 - JS, not seen: `import.meta.env`, a parameter default (`function f({ X = d } = process.env)`), a `let`, a second step
   (`const a = process.env.X; const b = a; b || d`), and comparisons such as
   `process.env.X !== undefined ? process.env.X : d`.
+- JS: `const env = import.meta.env; process.env.A ?? env.B` is flagged, although `import.meta.env.B` is not.
 - JS: `const x = process.env.X ?? fail('X is not set')` is flagged although it is loud: the rule cannot know that the
   call throws. Write `if (!process.env.X) fail(...)`.
 - Python, not seen: `try: x = os.environ["X"]` with `except KeyError: x = d`, an `if` statement that does the same,
-  `{**defaults, **os.environ}`, and `os.environ` under another name.
+  `{**defaults, **os.environ}`, a comparison such as `os.environ["X"] == "1" if "X" in os.environ else False`, and
+  `os.environ` under another name.

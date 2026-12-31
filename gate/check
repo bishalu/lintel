@@ -235,10 +235,11 @@ for name in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0")
     if name.endswith((".py", ".pyi")):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).touch()' "$WT"
-    git --literal-pathspecs ls-tree -r -z --name-only "$rev" -- "$@" sgconfig.yml .lintel-baseline.json lintel.toml \
-      > "$TMP/export-list" || fail "Could not list $rev's files (the git error is above)."
+    : > "$TMP/export-list"
+    [ $# = 0 ] || printf '%s\0' "$@" >> "$TMP/export-list"  # not as arguments to git: a big commit has too many
     git ls-tree -r -z --name-only "$rev" > "$TMP/all-files" || fail "Could not list $rev's files (the git error is above)."
     while IFS= read -r -d '' entry; do
+      case "$entry" in sgconfig.yml|.lintel-baseline.json|lintel.toml) printf '%s\0' "$entry" >> "$TMP/export-list" ;; esac
       case "${entry##*/}" in
         ruff.toml|.ruff.toml|pyproject.toml|.shellcheckrc|shellcheckrc) printf '%s\0' "$entry" >> "$TMP/export-list" ;;
       esac

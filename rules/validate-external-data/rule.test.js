@@ -25,6 +25,8 @@ ruleTester.run('validate-external-data', rule, {
     // Known false positive: JSON inside JSON. The outer JSON.parse is the one that is checked.
     "const body = Body.parse(JSON.parse(await r.json()));",
     "const body = Body.parse(JSON.parse(JSON.parse(text)));",
+    "import v = require('valibot'); const b = v.parse(Body, await r.json());",
+    "import Body = Schemas.Body; const b = Body.parse(await r.json());",
     // A schema that happens to be called `url` or `path` is still a schema.
     "const url = z.string().url(); const u = url.parse(await r.json());",
     "import { path } from './schemas'; const p = path.parse(await r.json());",
@@ -88,6 +90,10 @@ ruleTester.run('validate-external-data', rule, {
     { code: "import * as v from 'valibot'; const b = v.parse(await r.json(), Body);", errors: [{ messageId: 'unvalidated' }] },
     { code: "import * as v from 'valibot'; r.json().then(v.parse);", errors: [{ messageId: 'unvalidated' }] },
     { code: "import { Value } from 'typebox/value'; const b = Value.Check(Body, await r.json());", errors: [{ messageId: 'unvalidated' }] },
+    // TypeScript's own imports, which name their module differently or not at all.
+    { code: "import cfg = require('./cfg'); cfg.check(await r.json());", errors: [{ messageId: 'unvalidated' }] },
+    { code: "import cfg = NS.cfg; cfg.check(await r.json()); cfg(await r.json());", errors: [{ messageId: 'unvalidated' }, { messageId: 'unvalidated' }] },
+    { code: "import path = require('node:path'); const p = path.parse(await r.json());", errors: [{ messageId: 'unvalidated' }] },
     // The chain validates nothing, or not everything.
     { code: "r.json().then((d) => use(d));", errors: [{ messageId: 'unvalidated' }] },
     { code: "r.json().then((d) => { Body.parse(d); return d.id; });", errors: [{ messageId: 'unvalidated' }] },

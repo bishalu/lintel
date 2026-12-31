@@ -61,7 +61,7 @@ test('next config loads and keeps react + base rules', async () => {
 
 test('astro config parses .astro files and applies base rules', async () => {
   const { ids } = await ruleIds('../astro/index.js', 'src/Page.astro');
-  assert.ok(ids.has('lintel/no-silent-config-fallback'));
+  for (const id of ['lintel/no-silent-config-fallback', '@typescript-eslint/no-explicit-any']) assert.ok(ids.has(id), id);
 });
 
 test('node config loads', async () => {

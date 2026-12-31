@@ -36,6 +36,8 @@ ruleTester.run('no-silent-config-fallback', rule, {
     "const a = process.env.A ?? process.env.B ?? null;",
     // Known false positive: only the truth of the expression is used, or nothing is.
     "const ci = Boolean(process.env.CI || process.env.GITHUB_ACTIONS || local);",
+    "if (process.env.CI ?? local) go();",
+    "import env = require('./env'); const a = env.A ?? 'x';",
     "(process.env.CI || local) && go();",
     "const ci = !!(process.env.CI || local);",
     "process.env.TOKEN || fail('TOKEN is not set');",
@@ -98,6 +100,14 @@ ruleTester.run('no-silent-config-fallback', rule, {
     { code: "const a = options.a ?? process.env.A ?? 'x';", errors: [{ messageId: 'fallback' }] },
     { code: "const a = Number(process.env.A ?? process.env.B) || 1;", errors: [{ messageId: 'fallback' }] },
     { code: "const a = process.env.A ?? 'x' ?? null;", errors: [{ messageId: 'fallback' }] },
+    // Known false negative: with ?? the default decides the condition.
+    { code: "const cache = Boolean(process.env.CACHE ?? true);", errors: [{ messageId: 'fallback' }] },
+    { code: "if (process.env.CACHE ?? true) enable();", errors: [{ messageId: 'fallback' }] },
+    // Known false negative: the statement's value is unused, but it sets the default.
+    { code: "process.env.PORT || (cfg.port = 3000);", errors: [{ messageId: 'fallback' }] },
+    // Known false negative: process under its imported name.
+    { code: "import proc from 'node:process'; const p = proc.env.PORT ?? 3000;", errors: [{ messageId: 'fallback' }] },
+    { code: "import * as proc from 'node:process'; const p = proc.env.PORT ?? 3000;", errors: [{ messageId: 'fallback' }] },
   ],
 });
 

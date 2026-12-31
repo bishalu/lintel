@@ -23,6 +23,79 @@ A test holds this list to what the guard really does (`DOCUMENTED_LIMITS` in
 [`claude/test_guard_bash.py`](../claude/test_guard_bash.py)). To enforce the checks for everyone, run them in CI as well,
 and protect the main branch.
 
+A clean `git merge` runs no commit check either. Its result is checked when you push.
+
+## Set up a project
+You need Python 3.11, git 2.38 and [uv](https://docs.astral.sh/uv/). Start with your work committed and pushed, and run
+these in your own terminal, from the top of the project. An agent can't do it for you: these files decide what the gate
+accepts, so they need the owner.
+
+1. Add lintel at a release. Skip this if you already did it for the lint rules.
+
+   ```sh
+   git submodule add https://github.com/bishalu/lintel .lint-config
+   git -C .lint-config checkout v0.4.0
+   ```
+
+2. Add the gate's files. If you already have a `.claude/settings.json`, add the hook to it by hand instead.
+
+   ```sh
+   mkdir -p scripts .claude/hooks
+   cp .lint-config/gate/stub-check scripts/check
+   cp .lint-config/claude/guard_bash.py .claude/hooks/guard_bash.py
+
+   cat > lintel.toml <<'EOF'
+   [gate]
+   docs = ".lint-config/docs/gate.md"   # where a refusal sends the reader
+   file_baseline = {}                   # lintel's Python and shell rules
+   link = ["node_modules"]              # so that the steps below find your packages
+
+   [[gate.step]]
+   name = "eslint"
+   run = ["npx", "--no-install", "eslint", "src"]
+   when_exists = "package.json"
+   EOF
+
+   cat > sgconfig.yml <<'EOF'
+   ruleDirs:
+     - .lint-config/rules
+   languageGlobs:
+     bash: [check]            # shell scripts whose names don't end in .sh
+   EOF
+
+   cat > .claude/settings.json <<'EOF'
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "Bash",
+           "hooks": [
+             { "type": "command", "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard_bash.py\"" }
+           ]
+         }
+       ]
+     }
+   }
+   EOF
+   ```
+
+3. Commit them, then turn the gate on. Everyone who clones the project runs `./scripts/check --install` once.
+
+   ```sh
+   git add .gitmodules .lint-config lintel.toml sgconfig.yml scripts/check .claude
+   git commit -m "Add the lintel gate"
+   ./scripts/check --install
+   ```
+
+4. Push. `LINTEL_OWNER=1` is how you, the owner, approve a change to the gate.
+
+   ```sh
+   LINTEL_OWNER=1 git push
+   ```
+
+From here every commit is checked. Add your type check and your tests as more [steps](#linteltoml). If the project
+already breaks some rules, see [Baselines](../python/README.md#baselines).
+
 ## How it is built
 From v0.3.0 lintel ships the whole commit and push gate, so a fix to it is written and reviewed once and reaches each
 repo through an owner-approved pin bump. A repo carries only:

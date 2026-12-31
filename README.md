@@ -62,7 +62,7 @@ export default [...node];
 
 Then run `npx eslint src`, or whichever folder your `tsconfig.json` covers. For Python and shell, see
 [the Python guide](python/README.md). To add the commit check as well, follow
-[the setup steps](docs/gate.md#migrating-a-repo).
+[the setup steps](docs/gate.md#set-up-a-project).
 
 ## How a mistake becomes a rule
 

@@ -59,6 +59,8 @@ A suppression may now be unused, or a baseline count too high. Delete the commen
 [docs/recipes](docs/recipes/deploy-bundle-contents.md).
 
 ### The project
+- [Setup steps](docs/gate.md#set-up-a-project) for a project that has no gate yet. A test runs them as written.
+- The Astro config also refuses `any`, `x!` and bare `@ts-` comments in frontmatter. It does not read `<script>` blocks.
 - CI runs every check on Linux and macOS.
 - MIT license.
 - The gate's reference is now [docs/gate.md](docs/gate.md), which also lists what the gate cannot stop. A test holds

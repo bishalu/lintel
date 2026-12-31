@@ -17,4 +17,5 @@ and use `pkill -F run/train.pid` or `kill "$(cat run/train.pid)"`.
 open on `worker.sh`.
 
 **Known limits.** Not seen: a call behind any other command (`ssh host pkill -f x`, `xargs`), and one inside a string
-(`bash -c "pkill -f x"`).
+(`bash -c "pkill -f x"`). A pattern that starts with `^` counts as anchored, even one that then matches anything
+(`^.*worker`). `sudo grep pkill -f patterns.txt` is flagged although it only searches for the word.
