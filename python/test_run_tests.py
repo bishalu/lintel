@@ -22,6 +22,11 @@ FIVE = ("import os, unittest\n\nclass T(unittest.TestCase):\n    def run_me(self
         + "".join(f"    test_{n} = run_me\n" for n in range(5)))
 SLOW = FIVE.replace("            log.write(self.id() + '\\n')\n", "            log.write(self.id() + '\\n')\n"
                     "        import time; time.sleep(1)\n")
+SKIPS = "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.skipTest('not today')\n"
+SKIPS_CLASS = ("import unittest\n\n@unittest.skip('not today')\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+               "        pass\n")
+SKIPS_PART = ("import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        for n in range(2):\n"
+              "            with self.subTest(n):\n                if n:\n                    self.skipTest('not today')\n")
 QUITS = "import os, unittest\n\nclass T(unittest.TestCase):\n    def test_quits(self):\n        os._exit(0)\n"
 PARALLEL = ("import os, pathlib, time, unittest\n\nclass T(unittest.TestCase):\n    def meet(self):\n"
             "        here = pathlib.Path(os.environ['MEET'])\n        (here / self.id()).touch()\n"
@@ -46,7 +51,8 @@ class RunTests(unittest.TestCase):
     def run_on(self, source: str, *args: str, **env: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as suite, tempfile.TemporaryDirectory() as tmp:
             (Path(suite) / "test_fixture.py").write_text(source)
-            (Path(suite) / "gate_fixture.py").symlink_to(RUNNER.with_name("gate_fixture.py"))
+            for name in ("gate_fixture.py", "settings.py"):
+                (Path(suite) / name).symlink_to(RUNNER.with_name(name))
             result = subprocess.run([sys.executable, "-I", str(RUNNER), *args, suite], capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": tmp, **env})
             return result, sorted(os.listdir(tmp))
@@ -140,10 +146,30 @@ class RunTests(unittest.TestCase):
     def test_a_missing_tool_is_a_named_skip_and_a_failure_when_tools_are_required(self):
         result, _ = self.run_on(NEEDS_TOOL, LINTEL_TESTS_REQUIRE_TOOLS="0")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("skipped: test_fixture.T.test_needs_it: 'frobnicate is not on PATH'", result.stderr)
+        self.assertIn("skipped: test_fixture.T.test_needs_it: frobnicate is not on PATH", result.stderr)
         result, _ = self.run_on(NEEDS_TOOL, LINTEL_TESTS_REQUIRE_TOOLS="1")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("frobnicate is not on PATH", result.stderr)
+
+    def test_any_skip_fails_the_run_when_tools_are_required(self):
+        for source in (SKIPS, SKIPS_CLASS, SKIPS_PART):
+            with self.subTest(source):
+                self.assertEqual(self.run_on(source, LINTEL_TESTS_REQUIRE_TOOLS="0")[0].returncode, 0)
+                result, _ = self.run_on(source, LINTEL_TESTS_REQUIRE_TOOLS="1")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("a skip is a failure", result.stderr)
+                self.assertIn("not today", result.stderr)
+
+    def test_the_skip_for_a_disk_that_refuses_a_name_is_let_through(self):
+        disk = SKIPS.replace("not today", "this disk refuses a file name that is not UTF-8")
+        result, _ = self.run_on(disk, LINTEL_TESTS_REQUIRE_TOOLS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 skipped", result.stderr)
+
+    def test_a_switch_with_a_value_nobody_defined_is_refused(self):
+        result, _ = self.run_on(CLEAN, LINTEL_TESTS_REQUIRE_TOOLS="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LINTEL_TESTS_REQUIRE_TOOLS", result.stderr)
 
     def test_a_hooks_git_environment_cannot_point_the_fixtures_at_the_calling_repo(self):
         """git exports GIT_DIR and friends to hooks, and lintel's own pre-push hook runs this suite."""

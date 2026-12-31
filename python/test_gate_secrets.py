@@ -4,7 +4,7 @@ saw, and worktrees or hooks that are not the approved ones."""
 import os
 import unittest
 
-from gate_fixture import CONFIG, KEY_ID, REAL_GITLEAKS, GateFixture, missing_tool
+from gate_fixture import CONFIG, KEY_ID, REAL_GITLEAKS, Published, missing_tool
 
 NOQA = "# no" + "qa: F401"
 ALLOW = "[extend]\nuseDefault = true\n[allowlist]\npaths = ['settings[.]env']\n"  # gitleaks: skip settings.env
@@ -13,47 +13,6 @@ CLEAN = '"""A probe for the gate tests."""\n\nVALUE = 1\n'
 STAGED = "gitleaks found a secret in the staged changes"
 PUSHED = "gitleaks found a secret in a pushed commit"
 DEAD_LINK = "\n[gone](no-such-file.md)\n"
-
-
-class Published(GateFixture):
-    """A repo whose gate files are already on the remote, so a push carries only what the test commits."""
-
-    def setUp(self):
-        super().setUp()
-        self.git("push", "-q", "--no-verify", "origin", "main")
-
-    def stage(self, name, text):
-        self.write(name, text)
-        self.git("add", name)
-
-    def stage_secret(self, name="settings.env"):
-        self.stage(name, f"AWS_ACCESS_KEY_ID={KEY_ID}\n")
-
-    def commit_staged(self, *paths, **env):
-        return self.run_git("commit", "-q", "-m", "a change", *(("--", *paths) if paths else ()), **env)
-
-    def commit_unchecked(self):
-        self.git("commit", "-q", "--no-verify", "-m", "a commit the hooks never saw")
-
-    def branch_with(self, branch, name, text="x\n"):
-        """A new branch from main with one commit the hooks never saw."""
-        self.git("checkout", "-q", "-b", branch, "main")
-        self.stage(name, text)
-        self.commit_unchecked()
-
-    def assertFound(self, result, *texts):
-        """Refused for the secret, without printing it."""
-        self.assertRefused(result, *texts)
-        self.assertNotIn(KEY_ID, result.stdout + result.stderr)
-
-    def fake_gitleaks(self, version, status=0, say=""):
-        """A gitleaks first on PATH that reports version, and scans by printing say and exiting with status."""
-        fakes = self.tmp / "fake-gitleaks"
-        fakes.mkdir()
-        (fakes / "gitleaks").write_text(f'#!/bin/sh\n[ "$1" = version ] && {{ echo {version}; exit 0; }}\n'
-                                        f'echo "{say}"\nexit {status}\n')
-        (fakes / "gitleaks").chmod(0o755)
-        return {"PATH": f"{fakes}:{self.env['PATH']}"}
 
 
 class Secrets(Published):
@@ -84,12 +43,12 @@ class Secrets(Published):
         self.commit_unchecked()
         self.assertFound(self.check("--pre-push"), PUSHED)
 
-    def test_a_secret_in_the_first_commit_of_a_branch_is_refused_at_push(self):
-        """The commit tier has nothing to compare an unborn branch's first commit against, so the push catches it."""
+    def test_a_secret_in_the_first_commit_of_a_branch_is_refused(self):
         self.git("config", "log.showRoot", "false")
         self.git("checkout", "-q", "--orphan", "fresh")
         self.stage_secret()
-        self.assertAccepted(self.commit_staged(), "No commits yet")
+        self.assertFound(self.commit_staged(), STAGED, "settings.env")
+        self.commit_unchecked()
         # a new root commit adds the gate, so without the owner it would be refused for that instead
         self.assertFound(self.push("fresh", LINTEL_OWNER="1"), PUSHED, "settings.env")
 
@@ -311,7 +270,7 @@ class Snapshot(Published):
 
     def test_a_clean_first_commit_of_a_branch_passes(self):
         self.git("checkout", "-q", "--orphan", "fresh")
-        self.assertAccepted(self.commit_staged(), "No commits yet")
+        self.assertAccepted(self.commit_staged(), "All checks passed")
 
     def test_a_suppression_the_hooks_never_saw_is_refused_at_push(self):
         self.stage("app.py", f"import os  {NOQA}\n")

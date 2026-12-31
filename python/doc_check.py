@@ -51,7 +51,7 @@ DOCS = f"https://github.com/bishalu/lintel/blob/v{VERSION}/python/README.md#doc-
 
 def tracked_markdown() -> list[Path]:
     out = subprocess.run(["git", "ls-files", "-z", "--", "*.md"], capture_output=True, check=True).stdout
-    return [Path(p) for p in out.decode().split("\0") if p]
+    return [Path(p) for p in out.decode(errors="surrogateescape").split("\0") if p]
 
 
 def unfenced_lines(text: str) -> list[tuple[int, str]]:
@@ -162,7 +162,7 @@ class Commit:
 def commit_dead_links(commit: Commit, doc: str) -> list[str]:
     text = commit.read(doc)
     if text is None:
-        return []
+        raise ValueError(f"{doc} is not in {commit.rev}, so it was not checked")
     problems = []
     for number, line in unfenced_lines(text):
         for target in LINK.findall(CODE_SPAN.sub("", line)):

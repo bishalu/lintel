@@ -56,7 +56,7 @@ def unlisted_scripts() -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
     globs = bash_globs(Path("sgconfig.yml"))
     missing = []
-    for name in (p for p in out.decode().split("\0") if p):
+    for name in (p for p in out.decode(errors="surrogateescape").split("\0") if p):
         path = Path(name)
         if path.suffix or not path.is_file():
             continue

@@ -9,10 +9,13 @@ hook runs this suite, and with them set every fixture's git command would act on
 Usage: python3 -I python/run_tests.py [--jobs N] [--shard I/N] [DIR...]
   --jobs N      how many tests run at once (default: one per CPU)
   --shard I/N   only the I-th of N parts of the suite, for CI; the N parts together run every test once
-A run that finds no tests fails.
+A run that finds no tests fails. With LINTEL_TESTS_REQUIRE_TOOLS=1 (CI) so does any skipped test, except where the disk
+refuses a file name that is not UTF-8, which no install can cure.
 """
 
 import argparse
+import ast
+import importlib.util
 import os
 import re
 import shutil
@@ -27,6 +30,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SKIPPED = re.compile(r"\bskipped (['\"].*['\"])$", re.M)
+SKIP_COUNT = re.compile(r"^OK \(.*?\bskipped=(\d+)", re.M)
+DISK_REFUSES = "this disk refuses a file name that is not UTF-8"
+_spec = importlib.util.spec_from_file_location("settings", Path(__file__).resolve().with_name("settings.py"))
+assert _spec and _spec.loader  # by path, because -I keeps this directory off the import path
+settings = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(settings)
 
 
 @dataclass(frozen=True)
@@ -78,16 +87,20 @@ def run_one(test: Test, tmp: Path) -> Result:
                          text=True, errors="replace", check=False)
     output = (run.stdout + run.stderr).strip()
     left = sorted(entry.name for entry in tmp.iterdir())
-    skipped = SKIPPED.search(run.stderr)
+    skipped = [ast.literal_eval(reason) for reason in SKIPPED.findall(run.stderr)]
+    count = SKIP_COUNT.search(run.stderr)
+    skipped += ["it gave no reason"] * ((int(count[1]) if count else 0) - len(skipped))
     problems = []
     if run.returncode != 0:
         problems.append(output or f"exit {run.returncode}, with no output")
     elif not re.search(r"^OK\b", run.stderr, re.M):  # it exited before unittest reported, so nothing says it passed
         problems.append(f"{output}\nexited 0 without reporting a result".strip())
+    if settings.REQUIRE_TOOLS and (refused := [reason for reason in skipped if reason != DISK_REFUSES]):
+        problems.append(f"{output}\nLINTEL_TESTS_REQUIRE_TOOLS=1, so a skip is a failure: {'; '.join(refused)}")
     if left:
         problems.append(f"temp leak: it left {len(left)} entries in TMPDIR (clean up with TemporaryDirectory or "
                         f"addCleanup): {', '.join(left[:20])}")
-    return Result(test, "\n".join(problems), skipped.group(1) if skipped else "")
+    return Result(test, "\n".join(problems), "; ".join(skipped))
 
 
 def show(result: Result) -> None:

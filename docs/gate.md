@@ -6,7 +6,8 @@ set it up, and what it can't stop. For the short version, see the [README](../RE
 ## What it stops
 It stops the mistakes a coding agent, or a tired person, makes without meaning to: code the lint rules refuse, a secret
 in a commit, a new suppression comment, a loosened lint config, or a commit that skipped the hooks. A commit made with
-`--no-verify` is judged when it is pushed.
+`--no-verify` is judged when it is pushed: the secret scan and the owner checks read each pushed commit, and the file
+checks read the result of the push.
 
 ## What it does not stop
 Someone who wants to get around it can. The hooks live on your machine, and the agent guard reads a command as it is
@@ -38,7 +39,8 @@ tools and runs the repo's install steps; `--sync-guard` rewrites only the vendor
 
 The gate runs on Linux and macOS, under the bash 3.2 that a Mac comes with. It needs Python 3.11, git 2.38 and
 [uv](https://docs.astral.sh/uv/), and names whichever is missing or too old. `--install` downloads gitleaks and checks
-it against a pinned checksum. A check that could not run counts as a failure.
+it against a pinned checksum, or copies the one on PATH when that is the pinned version. A check that could not run
+counts as a failure.
 
 What runs, in order:
 1. The stub finds lintel: the checkout's `.lint-config` if it is a clean checkout of the pinned commit, else, in a
@@ -51,8 +53,21 @@ What runs, in order:
 3. The stub hands over to the pinned lintel's engine, [`gate/check`](../gate/check), which reads `lintel.toml` from
    the judged commit (the staged snapshot, or each pushed tip), never the working tree, so an unstaged edit cannot
    turn a check off. In a temporary tree under git's common dir it runs gitleaks on what is committed or pushed, Ruff
-   on changed Python files, the [file baseline](#file-baseline), [shell coverage](../python/README.md#shell-scripts), the
-   [doc check](../python/README.md#doc-check), and the repo's steps.
+   on changed Python files, the [file baseline](#file-baseline) if it is on, [shell
+   coverage](../python/README.md#shell-scripts), the [doc check](../python/README.md#doc-check), and the repo's steps.
+
+Two things run only when the repo asks for them:
+- lintel's shell and Python rules (ast-grep) need `file_baseline` in `lintel.toml`. Without it the gate prints `not run:
+  lintel's shell and Python rules (ast-grep)`.
+- ESLint, with lintel's rules for TypeScript and React, runs only as a [step](#linteltoml) the repo configures. The gate
+  does not know whether a repo wants it, so it says nothing when there is no such step.
+
+The linters use the settings in the commit, never an untracked file in the checkout. When the commit has no Ruff config at
+its root (`ruff.toml`, `.ruff.toml`, or a `pyproject.toml` with `[tool.ruff]`), Ruff uses lintel's base. A config in a
+subdirectory still applies there. shellcheck uses the nearest `.shellcheckrc` in the commit.
+
+The first commit of a repo or an orphan branch has no parent, so every file in it counts as new, for the secret scan, the
+file checks and the steps. The owner checks run on it when it is pushed.
 
 The push tier judges every pushed ref from its oldest new commit by ancestry, not date. A push that mixes commits from
 before the gate (no `scripts/check`) with gated ones is refused, naming the two-step push; a ref with no gated commit
@@ -66,9 +81,11 @@ against all of its parents and exits 0, 1 (refused) or 2 (could not judge; fails
 contract, so it only grows compatibly. It runs `baseline_guard.py --commit`, [the owner paths](#owner-paths), and
 checks that the stub and the vendored guard equal the copies in the lintel COMMIT pins, so a pin bump that changes the
 guard must re-vendor it in the same commit (`./scripts/check --sync-guard`). A pin bump must name a published lintel
-release (a `v*` tag on the `.gitmodules` URL, read with `git ls-remote`); when that URL cannot be reached the pin
-is refused (exit 2). A pin that a parent already holds is not checked again, so ordinary commits need no network. The
-URL has to be a full one: `git ls-remote` cannot resolve a relative submodule URL. The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
+release: a `vMAJOR.MINOR.PATCH` tag at the `.gitmodules` URL, read with `git ls-remote`. When that URL cannot be reached
+the pin is refused (exit 2). A pin that a parent already holds is not checked again, so ordinary commits need no network.
+The URL has to be a full one, or an absolute path: a relative one is refused, because it can name a clone beside the repo,
+whose local tags would then count. The check trusts whatever full URL is there; changing `.gitmodules` needs the owner.
+The stub extracts the judging lintel from the submodule's objects into `$GIT_COMMON_DIR/lintel-judges/`
 and runs it before anything from the new pin, so a pin bump is judged by the lintel the owner already approved. A
 base pin from v0.2.x has no judge; the stub runs its `baseline_guard.py`, which owner-gates the bump itself, and the
 same published-release check.
@@ -92,14 +109,21 @@ file_baseline = { shellcheck = true, skip = ["eval/fixture/"] }
 name = "eslint"
 run = ["npm", "run", "-s", "lint"]
 tiers = ["commit", "push"]
-when_exists = "package.json"
+when_exists = "package.json"                  # run only when this path is in the tree
+when_changed = ["src/"]                       # run only when one of these, or a path under it, changed
 
 [gate.commands.heavy]                         # ./scripts/check --heavy [args]
 run = ["bash", "scripts/gate/heavy.sh"]
 ```
 
-Steps run in the temporary tree with `WT`, `BASE`, `HEAD`, `ROOT`, `LINTEL`, `GATE_TIER` and `CHANGED` (the changed
-paths, one per line) set. A failing step shows its last 30 lines and the command to rerun it.
+Steps run in the temporary tree with `WT`, `BASE`, `HEAD`, `ROOT`, `LINTEL`, `GATE_TIER` and `CHANGED` set. A failing step
+shows its last 30 lines and the command to rerun it. A step of the tier that does not run gets one line, `not run: <name>:
+<reason>`.
+
+`CHANGED` has every changed path except the `.lint-config` pin, one per line. A deleted file is listed, and so are both
+names of a renamed one, so a step that opens these files has to check that they exist. A name that holds a newline takes
+two lines; `git diff -z --name-only --no-renames "$BASE" "$HEAD"` gives exact names. `when_changed` compares whole names,
+and `.lint-config` can be one of its entries.
 
 ## Owner paths
 [`owner_paths.py`](../python/owner_paths.py) owner-gates `scripts/gate/`, `.lintel-baseline.json`, `.shellcheckrc`,
@@ -112,8 +136,9 @@ putting a directory where main changed a gate file does.
 ## File baseline
 [`file_baseline.py`](../python/file_baseline.py) holds lintel's ast-grep findings (and shellcheck warnings, when
 `file_baseline.shellcheck` is on) per file and rule to `.lintel-baseline.json`, and, given a commit's parents, to the
-most any parent had while under the baseline, so a fixed finding cannot come back. Fewer findings pass and print the
-`prune` command.
+most any parent had while under the baseline, so a fixed finding cannot come back. It is off unless `lintel.toml` has
+`file_baseline` (`file_baseline = {}` is enough, with an [`sgconfig.yml`](../python/README.md#ast-grep-rules)). Fewer
+findings pass and print the `prune` command.
 
 ## Repo guard rules
 A repo's own agent rule goes in a second PreToolUse hook, `.claude/hooks/guard_local.py`, which imports the vendored

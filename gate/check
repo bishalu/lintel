@@ -2,7 +2,7 @@
 # lintel gate engine. The repo's scripts/check stub runs it after the owner checks (gate/judge) pass; it is never run
 # by hand. It checks only what is being committed or pushed, in a temporary tree under git's common dir, so it never
 # reads, stashes or rewrites the working tree. Configuration comes from the judged commit's lintel.toml, never the
-# working tree. lintel python/README.md#the-gate
+# working tree. lintel docs/gate.md#how-it-is-built
 #   (no argument)    commit tier: the staged snapshot
 #   --pre-push       push tier: each pushed ref (git's refs on stdin; extra arguments are ignored)
 #   --install        hooks, vendored files, pinned tools, the repo's install steps
@@ -123,17 +123,26 @@ install() {
   uvx -q ruff@0.17.6 --version
   uvx -q --from "$AST_GREP_PIN" ast-grep --version
   uvx -q --from "$SHELLCHECK_PIN" shellcheck --version | sed -n 2p
-  if ! gitleaks_bin >/dev/null; then
+  # The pinned gitleaks goes in $TOOLS even when PATH has it, because the pre-push hook looks nowhere else. The copy is
+  # asked for its version again: a version manager's shim does not work from another place.
+  local own="$TOOLS/gitleaks-$GITLEAKS_VERSION" found
+  if [ "$("$own/gitleaks" version 2>/dev/null)" != "$GITLEAKS_VERSION" ] && found="$(gitleaks_bin)"; then
+    scratch
+    if cp "$found" "$TMP/gitleaks" && [ "$("$TMP/gitleaks" version 2>/dev/null)" = "$GITLEAKS_VERSION" ]; then
+      mkdir -p "$own"; mv -f "$TMP/gitleaks" "$own/gitleaks"
+    fi
+  fi
+  if [ "$("$own/gitleaks" version 2>/dev/null)" != "$GITLEAKS_VERSION" ]; then
     local asset dir sha  # the checksums are the release's own gitleaks_8.30.1_checksums.txt
     case "$(uname -s)-$(uname -m)" in
       Linux-x86_64) asset=linux_x64 sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
       Linux-aarch64|Linux-arm64) asset=linux_arm64 sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
       Darwin-arm64) asset=darwin_arm64 sha=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
       Darwin-x86_64) asset=darwin_x64 sha=dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709 ;;
-      *) fail "No pinned gitleaks download for $(uname -s)-$(uname -m). Install gitleaks $GITLEAKS_VERSION on PATH." ;;
+      *) fail "No pinned gitleaks download for $(uname -s)-$(uname -m). Install gitleaks $GITLEAKS_VERSION on PATH, then rerun ./scripts/check --install." ;;
     esac
     asset="gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
-    dir="$TOOLS/gitleaks-$GITLEAKS_VERSION"; mkdir -p "$dir"
+    dir="$own"; mkdir -p "$dir"
     curl -fsSL -o "$dir/$asset" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$asset" \
       || { rm -f "$dir/$asset"; fail "Could not download $asset (the curl error is above). Rerun ./scripts/check --install, or install gitleaks $GITLEAKS_VERSION on PATH."; }
     python3 -I -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$dir/$asset" "$sha" \
@@ -141,7 +150,7 @@ install() {
     tar -xzf "$dir/$asset" -C "$dir" gitleaks || fail "Could not unpack $dir/$asset (the tar error is above)."
     rm -f "$dir/$asset"
   fi
-  "$(gitleaks_bin)" version
+  "$own/gitleaks" version
   local tree; tree="$(git write-tree)"
   config "$tree"
   python3 -I "$L/gate_config.py" run install --rev "$tree" --wt "$ROOT" || fail "An install step failed (above)."
@@ -195,17 +204,22 @@ sys.exit("extend.path" in set(keys(tomllib.load(open(sys.argv[1], "rb")))))' "$c
   return "$rc"
 }
 
-# FILES: the files that differ between two commits, as checked (added, copied, modified or renamed), without the pin.
+# What differs between two commits. PATHS: every path, deleted ones and the pin too, for the repo's steps. FILES: the
+# ones still there, without the pin, for the linters. NUL-separated, because git quotes an odd name otherwise.
 changed_files() {
-  local out f
-  out="$(git -c core.quotePath=false diff --name-only --no-renames --diff-filter=ACMR "$1" "$2")" \
+  local status f
+  scratch
+  git diff -z --name-status --no-renames --ignore-submodules=none "$1" "$2" > "$TMP/changed" \
     || fail "Could not list what changed between $1 and $2 (the git error is above)."
-  FILES=()
-  while IFS= read -r f; do [ -z "$f" ] || [ "$f" = .lint-config ] || FILES+=("$f"); done <<< "$out"
+  PATHS=() FILES=()
+  while IFS= read -r -d '' status && IFS= read -r -d '' f; do
+    PATHS+=("$f")
+    [ "$status" = D ] || [ "$f" = .lint-config ] || FILES+=("$f")
+  done < "$TMP/changed"
 }
 
 # A temporary tree of REV in $WT. worktree: a detached git worktree. export: REV's copies of FILES..., the config
-# files, and an empty stub for every other Python file (imports resolve, nothing else is read).
+# files (a linter's at any depth), and an empty stub for every other Python file (imports resolve, nothing else is read).
 tree() {
   local rev="$1" mode="$2" entry; shift 2
   scratch; WT="$TMP/tree$RANDOM$RANDOM"
@@ -221,11 +235,19 @@ for name in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0")
     if name.endswith((".py", ".pyi")):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).touch()' "$WT"
-    local have=()
-    git --literal-pathspecs ls-tree -r -z --name-only "$rev" -- "$@" ruff.toml sgconfig.yml .lintel-baseline.json \
-      pyproject.toml lintel.toml > "$TMP/export-list" || fail "Could not list $rev's files (the git error is above)."
-    while IFS= read -r -d '' entry; do have+=("$entry"); done < "$TMP/export-list"
-    [ "${#have[@]}" = 0 ] || git --literal-pathspecs archive "$rev" -- "${have[@]}" | tar -x -C "$WT"
+    git --literal-pathspecs ls-tree -r -z --name-only "$rev" -- "$@" sgconfig.yml .lintel-baseline.json lintel.toml \
+      > "$TMP/export-list" || fail "Could not list $rev's files (the git error is above)."
+    git ls-tree -r -z --name-only "$rev" > "$TMP/all-files" || fail "Could not list $rev's files (the git error is above)."
+    while IFS= read -r -d '' entry; do
+      case "${entry##*/}" in
+        ruff.toml|.ruff.toml|pyproject.toml|.shellcheckrc|shellcheckrc) printf '%s\0' "$entry" >> "$TMP/export-list" ;;
+      esac
+    done < "$TMP/all-files"
+    # Not git archive, which leaves out export-ignore files. $WT is the work tree, so that git reads REV's attributes
+    # and not the checkout's.
+    (cd "$WT" && export GIT_DIR="$COMMON" GIT_WORK_TREE="$WT" GIT_INDEX_FILE="$TMP/export-index" && git read-tree "$rev" \
+      && git checkout-index -q -f -z --stdin < "$TMP/export-list") \
+      || fail "Could not copy $rev's files to check them (the git error is above)."
   fi
   ln -s "$LINTEL" "$WT/.lint-config"
   for entry in ${GATE_LINK[@]+"${GATE_LINK[@]}"}; do
@@ -233,24 +255,54 @@ for name in sys.stdin.buffer.read().decode(errors="surrogateescape").split("\0")
   done
 }
 
+# Whether $WT has a Ruff config of its own at its root.
+ruff_config() {
+  local name
+  for name in .ruff.toml ruff.toml pyproject.toml; do
+    [ -f "$WT/$name" ] || { [ ! -e "$WT/$name" ] && [ ! -L "$WT/$name" ]; } \
+      || fail "$name is not a file (a broken link?), so Ruff's settings cannot be read."
+  done
+  [ ! -f "$WT/.ruff.toml" ] && [ ! -f "$WT/ruff.toml" ] || return 0
+  [ -f "$WT/pyproject.toml" ] || return 1
+  name="$(python3 -I -c 'import sys, tomllib; print("ruff" in tomllib.load(open(sys.argv[1], "rb")).get("tool", {}))' \
+    "$WT/pyproject.toml" 2>/dev/null)" || fail "pyproject.toml is not valid TOML, so Ruff's settings cannot be read."
+  [ "$name" = True ]
+}
+
+# ruff_check FILE...: Ruff in $WT. Ruff looks upwards for its config, and the checkout is above $WT, so a tree without
+# one at its root gets lintel's base there while Ruff runs. (--config would also switch off the nested configs.)
+ruff_check() {
+  local rc=0 standin=0
+  ruff_config || { standin=1; printf 'extend = ".lint-config/python/ruff-base.toml"\n' > "$WT/ruff.toml"; }
+  (cd "$WT" && "${RUFF[@]}" check --no-cache --output-format concise -- "$@") || rc=$?
+  [ "$standin" = 0 ] || mv "$WT/ruff.toml" "$TMP/ruff-standin.toml"  # the repo's steps get the tree as committed
+  [ "$rc" != 0 ] || return 0
+  # uvx exits 1 when it has no Ruff to run, which is also Ruff's code for findings
+  [ "$rc" = 1 ] && "${RUFF[@]}" --version >/dev/null 2>&1 \
+    || fail "Ruff could not run (the error is above), so the Python files were not checked. If it is not installed, run: ./scripts/check --install"
+  fail "Ruff found the problems above. Fix the code; a new ruff.toml entry or a noqa needs the owner."
+}
+
 # checks BASE HEAD MODE PARENTS FILE...: lintel's file rules on what HEAD changed against BASE, read from $WT.
 # PARENTS: space-separated commits whose copies a fixed finding may not exceed.
 checks() {
   local base="$1" head="$2" mode="$3" parents="$4"; shift 4
-  local py=() md=() f rc parent_args=()
-  for f in "$@"; do case "$f" in *.py|*.pyi) py+=("$f") ;; *.md) md+=("$f") ;; esac; done
+  local py=() md=() f parent_args=()
+  for f in "$@"; do
+    [ -e "$WT/$f" ] || [ -L "$WT/$f" ] || fail "$f changed but is not in the tree being checked, so it was not checked."
+    case "$f" in
+      *.py|*.pyi) if [ -e "$WT/$f" ]; then py+=("$f"); else echo "not linted: $f: a link to nothing in the tree"; fi ;;
+      *.md) md+=("$f") ;;
+    esac
+  done
   if [ "$GATE_RUFF" = 1 ]; then
     step "ruff (lintel base; baseline: ruff.toml per-file ignores)"
-    if [ ${#py[@]} -gt 0 ]; then
-      rc=0; (cd "$WT" && "${RUFF[@]}" check --no-cache --output-format concise "${py[@]}") || rc=$?
-      [ "$rc" = 0 ] || [ "$rc" = 1 ] || fail "Ruff did not run. Run: ./scripts/check --install"
-      [ "$rc" = 0 ] || fail "Ruff found the problems above. Fix the code; a new ruff.toml entry or a noqa needs the owner."
-    fi
+    [ ${#py[@]} = 0 ] || ruff_check "${py[@]}"
   fi
   if [ "$GATE_FILE_BASELINE" = 1 ] && [ $# -gt 0 ]; then
     step "lintel ast-grep rules, and shellcheck if configured (baseline: .lintel-baseline.json)"
     for f in $parents; do parent_args+=(--parent-rev "$f"); done
-    python3 -I "$L/file_baseline.py" check --root "$WT" ${GATE_BASELINE_ARGS[@]+"${GATE_BASELINE_ARGS[@]}"} ${parent_args[@]+"${parent_args[@]}"} "$@" \
+    python3 -I "$L/file_baseline.py" check --root "$WT" ${GATE_BASELINE_ARGS[@]+"${GATE_BASELINE_ARGS[@]}"} ${parent_args[@]+"${parent_args[@]}"} -- "$@" \
       || fail "Fix the findings above; the baseline only shrinks."
   fi
   if [ "$GATE_SHELL_COVERAGE" = 1 ]; then
@@ -265,16 +317,22 @@ checks() {
         git ls-tree -r -z --name-only "$head" > "$TMP/doc-list" || fail "Could not list $head's files (the git error is above)."
         md=(); while IFS= read -r -d '' f; do case "$f" in *.md) md+=("$f") ;; esac; done < "$TMP/doc-list"
       fi
-      if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/doc_check.py"); else python3 -I "$L/doc_check.py" --rev "$head" ${md[@]+"${md[@]}"}; fi \
+      if [ "$mode" = worktree ]; then (cd "$WT" && python3 -I "$L/doc_check.py"); else python3 -I "$L/doc_check.py" --rev "$head" -- ${md[@]+"${md[@]}"}; fi \
         || fail "Fix the doc named above: point the link at a path or heading that exists, or move detail out of AGENTS.md." ;;
     changed)
       step "docs: links in the changed Markdown resolve (lintel doc_check)"
-      [ ${#md[@]} = 0 ] || python3 -I "$L/doc_check.py" --rev "$head" "${md[@]}" \
+      [ ${#md[@]} = 0 ] || python3 -I "$L/doc_check.py" --rev "$head" -- "${md[@]}" \
         || fail "Fix the doc named above: point the link at a path or heading that exists, or move detail out of AGENTS.md." ;;
   esac
 }
 
-# steps TIER BASE HEAD FILE...: the repo's configured steps for TIER, in $WT.
+# What lintel.toml leaves off, said once for each tree.
+not_run() {
+  [ "$GATE_FILE_BASELINE" = 1 ] \
+    || printf "\nnot run: lintel's shell and Python rules (ast-grep): add file_baseline to lintel.toml\n"
+}
+
+# steps TIER BASE HEAD PATH...: the repo's configured steps for TIER, in $WT.
 steps() {
   local tier="$1" base="$2" head="$3" list; shift 3
   scratch; list="$(mktemp "$TMP/XXXXXX")"
@@ -293,27 +351,35 @@ judged() {
 }
 
 commit_tier() {
-  git rev-parse --verify -q HEAD >/dev/null || { echo "No commits yet: nothing to compare against."; FINISHED=1; exit 0; }
-  local tree snapshot parents=(-p HEAD) heads=() i base
+  local tree snapshot head parents=() heads=() held=() export=() i base
   tree="$(git write-tree)"
+  if git rev-parse --verify -q HEAD >/dev/null; then
+    head=HEAD; parents=(-p HEAD); BASES=("$(git rev-parse HEAD)"); held=("${BASES[@]}")
+  else
+    head="$EMPTY_TREE"; BASES=("$EMPTY_TREE")
+    echo "This is the branch's first commit, so every file in it counts as new. lintel's owner checks run when it is pushed."
+  fi
   local merge_head; merge_head="$(git rev-parse --git-path MERGE_HEAD)"
   if [ -f "$merge_head" ]; then while read -r i; do heads+=("$i"); parents+=(-p "$i"); done < "$merge_head"; fi
-  snapshot="$(git commit-tree "$tree" "${parents[@]}" -m "lintel: the staged snapshot")"
+  snapshot="$(git commit-tree "$tree" ${parents[@]+"${parents[@]}"} -m "lintel: the staged snapshot")"
   unset GIT_INDEX_FILE
   config "$snapshot"
   hooks_installed
-  BASES=("$(git rev-parse HEAD)")
   if [ ${#heads[@]} -gt 0 ]; then judged HEAD "$snapshot" "$snapshot $(git rev-parse HEAD) ${heads[*]}"; fi
   step "secrets in the staged changes (gitleaks)"
   leaks "$snapshot" "--no-walk $snapshot" || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git."
-  changed_files HEAD "$snapshot"
-  tree "$snapshot" "$GATE_COMMIT_TREE" ${FILES[@]+"${FILES[@]}"}
+  for base in "$head" "${BASES[@]}"; do
+    changed_files "$base" "$snapshot"
+    export+=(${FILES[@]+"${FILES[@]}"})
+  done
+  tree "$snapshot" "$GATE_COMMIT_TREE" ${export[@]+"${export[@]}"}
   for base in "${BASES[@]}"; do
     changed_files "$base" "$snapshot"
-    checks "$base" "$snapshot" "$GATE_COMMIT_TREE" "$(git rev-parse HEAD) ${heads[*]-}" ${FILES[@]+"${FILES[@]}"}
+    checks "$base" "$snapshot" "$GATE_COMMIT_TREE" "${held[*]-} ${heads[*]-}" ${FILES[@]+"${FILES[@]}"}
   done
-  changed_files HEAD "$snapshot"
-  steps commit HEAD "$snapshot" ${FILES[@]+"${FILES[@]}"}
+  not_run
+  changed_files "$head" "$snapshot"
+  steps commit "$head" "$snapshot" ${PATHS[@]+"${PATHS[@]}"}
   printf '\nAll checks passed.\n'
 }
 
@@ -380,8 +446,9 @@ push_tier() {
       changed_files "$commit" "$local_sha"
       checks "$commit" "$local_sha" worktree "$references" ${FILES[@]+"${FILES[@]}"}
     done
+    not_run
     changed_files "$base" "$local_sha"
-    steps push "$base" "$local_sha" ${FILES[@]+"${FILES[@]}"}
+    steps push "$base" "$local_sha" ${PATHS[@]+"${PATHS[@]}"}
     cleanup; TMP=""
   done 3<<< "$refs"
   [ "$pushed" = 1 ] || echo "Nothing new to push."

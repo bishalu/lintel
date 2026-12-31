@@ -437,8 +437,7 @@ def expired(head: str | None, problems: Findings) -> None:
     text, others = pathspecs(scripts(head, tracked))
     found = (git("grep", "--text", *pattern, *tree, "--", *text, ok=(0, 1))  # exit 1: no match
              + git("grep", "-I", *pattern, *tree, "--", *others, ok=(0, 1)))
-    for line in filter(None, found.split("\n")):
-        path, number, text = line.split("\0", 2)
+    for path, number, text in re.findall(r"([^\0]+)\0(\d+)\0([^\n]*)\n", found):  # a path may hold a newline
         path = path.removeprefix(f"{head}:")
         if (date := until(text)) and date < today and SUPPRESSION.search(text) and is_source(head, path):
             problems.append(("suppressions", f"{path}:{number}: expired on {date}: `{text.strip()}`"))

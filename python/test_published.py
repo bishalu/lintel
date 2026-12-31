@@ -53,9 +53,27 @@ class Published(unittest.TestCase):
         self.git("tag", "x/v0.4.0")
         self.git("tag", "v0.4.0/x")
         self.git("branch", "v0.4.0")
+        for tag in ("v1", "v0.4", "v0.4.0-rc.1", "v0.4.0.1", "version-1.2.3", "v0.4.x"):
+            self.git("tag", tag)
         code, out = self.ask()
         self.assertEqual(code, 1)
         self.assertIn("not a published lintel release", out)
+
+    def test_a_relative_url_is_refused_though_a_clone_beside_the_repo_would_answer(self):
+        self.git("tag", "v0.4.0")
+        for url in ("../origin", "./origin", "origin", "sub/../../origin"):
+            with self.subTest(url), contextlib.chdir(self.tmp / "origin"):
+                code, out = self.ask(url=url)
+                self.assertEqual(code, 1)
+                self.assertIn("is relative", out)
+                self.assertIn("full URL", out)
+
+    def test_full_urls_are_asked(self):
+        for url in ("https://example.invalid/x/lintel", "ssh://git@example.invalid/x/lintel",
+                    "git@example.invalid:x/lintel.git", "example.invalid:x/lintel", "file:///nonexistent/lintel"):
+            with self.subTest(url), mock.patch.object(published.subprocess, "run", side_effect=OSError("asked")) as run:
+                self.assertEqual(self.ask(url=url)[0], 2)
+                self.assertIn(url, run.call_args.args[0])
 
     def test_an_origin_that_is_not_there_could_not_be_checked(self):
         code, out = self.ask(url=self.tmp / "gone")
@@ -79,7 +97,8 @@ class Published(unittest.TestCase):
 
     def test_a_url_that_looks_like_an_option_is_not_run_as_one(self):
         ran = self.tmp / "ran"
-        self.assertEqual(self.ask(url=f"--upload-pack=touch {ran}")[0], 2)
+        self.assertEqual(self.ask(url=f"--upload-pack=touch {ran}")[0], 1)  # refused before git sees it: not a full URL
+        self.assertEqual(self.ask(url=f"--upload-pack=touch {ran};:x")[0], 1)
         self.assertFalse(ran.exists())
 
 

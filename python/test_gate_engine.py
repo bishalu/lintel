@@ -200,7 +200,46 @@ class Gate(GateFixture):
         result = self.install_with_download("FreeBSD", "riscv64", "exit 0")
         self.assertRefused(result, "No pinned gitleaks download for FreeBSD-riscv64", "Install gitleaks 8.30.1")
 
+    def tool(self):
+        """The gitleaks in the gate's own directory, the only one the pre-push hook looks for."""
+        return self.dir / ".git" / "lintel-tools" / "gitleaks-8.30.1" / "gitleaks"
+
+    def test_install_copies_the_pinned_gitleaks_from_path(self):
+        self.fake_uvx()
+        result = self.check("--install", **self.fake_tool("curl", "echo a download; exit 1"))
+        self.assertAccepted(result, "Installed")
+        self.assertNotIn("a download", result.stdout)
+        self.assertFalse(self.tool().is_symlink())
+        self.assertEqual(subprocess.run([self.tool(), "version"], capture_output=True, text=True).stdout.strip(), "8.30.1")
+        self.git("checkout", "-q", "--orphan", "plain")
+        self.git("rm", "-q", "-r", "--cached", ".")
+        (self.dir / "scripts" / "check").unlink()
+        self.git("add", "app.py")
+        self.git("commit", "-q", "-m", "ungated")
+        self.assertAccepted(self.push("plain"))
+
+    def test_install_replaces_a_gitleaks_that_does_not_run_as_the_pinned_one(self):
+        self.tool().parent.mkdir(parents=True)
+        self.tool().write_text("#!/bin/sh\necho 0.0.0\n")
+        self.tool().chmod(0o755)
+        self.assertAccepted(self.check("--install", PATH=f"{self.fake_uvx()}:{self.env['PATH']}"), "Installed")
+        self.assertEqual(subprocess.run([self.tool(), "version"], capture_output=True, text=True).stdout.strip(), "8.30.1")
+
+    def test_install_downloads_when_the_one_on_path_does_not_work_as_a_copy(self):
+        """A version manager's shim finds its tool by its own path."""
+        (self.bin / "gitleaks").unlink()
+        self.fake_uvx()
+        self.fake_tool("gitleaks", 'case "$0" in */.git/*) exit 1 ;; esac; echo 8.30.1')
+        result = self.check("--install", **self.fake_tool("curl", "echo a download; exit 1"))
+        self.assertRefused(result, "a download", "Could not download")
+        self.assertFalse(self.tool().exists())
+
     # lintel resolution
+
+    def test_a_pin_bump_through_a_relative_url_is_refused(self):
+        self.bump()
+        self.git("config", "-f", ".gitmodules", "submodule..lint-config.url", "../lintel")
+        self.assertRefused(self.commit("bump", LINTEL_OWNER="1"), "../lintel is relative", "full URL")
 
     def test_a_linked_worktree_uses_the_main_worktrees_clean_lintel(self):
         linked = self.tmp / "linked"
