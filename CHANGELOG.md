@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 - 2026-12-30
+
+This release moves to ESLint 10, because ESLint 9 is no longer supported. The gate and lintel's own rules are the same
+as in 0.4.0, so a repo that has to stay on ESLint 9 can stay on that release.
+
+- It needs ESLint 10, `typescript-eslint` 8.61 or later, and Node 22.22.3, 24.16 or 26.3 and later in each line.
+- It is tested with TypeScript 6.0. `typescript-eslint` does not support 6.1 or later yet.
+- The React config needs `eslint-plugin-react-hooks` 7.1 or later.
+- The Astro config needs `eslint-plugin-astro` 3 or later. That turns on `astro/no-exports-from-components` and
+  `astro/no-prerender-export-outside-pages`, and turns off `astro/valid-compile`.
+- CI fails if a package does not support the Node version it runs on, and a test checks that the versions under test are
+  ones `package.json` allows.
+
+To upgrade, move the pin and run `npm install -D ./.lint-config eslint@10 typescript-eslint`. Then check that your other
+ESLint plugins support ESLint 10.
+
 ## 0.4.0 - 2026-12-30
 
 **If you use the gate on a Mac, upgrade.** Under the bash 3.2 that macOS comes with, the v0.3 gate could crash after the

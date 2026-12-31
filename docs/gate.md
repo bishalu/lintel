@@ -34,7 +34,7 @@ accepts, so they need the owner.
 
    ```sh
    git submodule add https://github.com/bishalu/lintel .lint-config
-   git -C .lint-config checkout v0.4.0
+   git -C .lint-config checkout v0.5.0
    ```
 
 2. Add the gate's files. If you already have a `.claude/settings.json`, add the hook to it by hand instead.

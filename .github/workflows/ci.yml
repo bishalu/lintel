@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: 24
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: npm ci --ignore-scripts && npm rebuild @ast-grep/cli
+      - run: npm ci --ignore-scripts --engine-strict && npm rebuild @ast-grep/cli
       - name: Install the pinned gitleaks
         env:
           ASSET: gitleaks_8.30.1_${{ matrix.gitleaks }}.tar.gz

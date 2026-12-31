@@ -49,8 +49,8 @@ In a TypeScript project, add lintel as a submodule and install it from there:
 
 ```sh
 git submodule add https://github.com/bishalu/lintel .lint-config
-git -C .lint-config checkout v0.4.0
-npm install -D ./.lint-config eslint@9 typescript@5 typescript-eslint
+git -C .lint-config checkout v0.5.0
+npm install -D ./.lint-config eslint@10 typescript@6 typescript-eslint
 ```
 
 ```js
