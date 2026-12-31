@@ -18,6 +18,54 @@ snapshots:
       style: primary
       start: 6
       end: 24
+  P = "/Users/me/x":
+    labels:
+    - source: "\"/Users/me/x\""
+      style: primary
+      start: 4
+      end: 17
+  P = "/Volumes/My Drive/train.csv":
+    labels:
+    - source: "\"/Volumes/My Drive/train.csv\""
+      style: primary
+      start: 4
+      end: 33
+  P = "/Volumes/data/train.csv":
+    labels:
+    - source: "\"/Volumes/data/train.csv\""
+      style: primary
+      start: 4
+      end: 29
+  P = "/home/alice/data":
+    labels:
+    - source: "\"/home/alice/data\""
+      style: primary
+      start: 4
+      end: 22
+  "P = \"D:/data\"":
+    labels:
+    - source: "\"D:/data\""
+      style: primary
+      start: 4
+      end: 13
+  "P = f\"/home/{user}/data\"":
+    labels:
+    - source: f"/home/{user}/data"
+      style: primary
+      start: 4
+      end: 24
+  "P = r\"c:\\users\\me\"":
+    labels:
+    - source: r"c:\users\me"
+      style: primary
+      start: 4
+      end: 18
+  R = "/home/dashboard/settings":
+    labels:
+    - source: "\"/home/dashboard/settings\""
+      style: primary
+      start: 4
+      end: 30
   "WIN = \"C:\\\\Users\\\\alice\\\\data\"":
     labels:
     - source: "\"C:\\\\Users\\\\alice\\\\data\""

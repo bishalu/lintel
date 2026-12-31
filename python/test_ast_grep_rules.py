@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gate_fixture import missing_tool
+
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
 CONSUMER_CONFIG = "ruleDirs:\n  - .lint-config/rules\nlanguageGlobs:\n  bash: [train, pre-commit]\n"
@@ -42,7 +44,7 @@ class ConsumerScan(unittest.TestCase):
     def setUp(self):
         self.cmd = ast_grep_command()
         if self.cmd is None:
-            self.skipTest("ast-grep/uvx not installed")
+            missing_tool(self, "ast-grep/uvx not installed")
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
         (self.dir / ".lint-config").symlink_to(ROOT)

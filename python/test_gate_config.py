@@ -117,21 +117,24 @@ class Steps(unittest.TestCase):
         tree = subprocess.run(["git", "write-tree"], cwd=self.dir, capture_output=True, text=True, check=True,
                               env=self.env).stdout.strip()
         listing = self.dir / ".changed"
-        listing.write_text("".join(f"{c}\0" for c in changed))
+        listing.write_bytes("".join(f"{c}\0" for c in changed).encode(errors="surrogateescape"))
         return subprocess.run([sys.executable, "-I", str(SCRIPT), "run", tier, "--rev", tree, "--wt", str(self.dir),
                                "--base", "B", "--head", "H", "--changed-from", str(listing), *extra],
                               cwd=self.dir, capture_output=True, text=True, env=self.env)
 
     def test_steps_run_by_tier_and_condition_with_the_gate_environment(self):
         config = ('[[gate.step]]\nname = "probe"\nrun = ["sh", "-c", "echo $GATE_TIER $BASE $HEAD $CHANGED"]\n'
-                  'when_changed = ["src/"]\n\n[[gate.step]]\nname = "needs pkg"\nrun = ["echo", "pkg"]\n'
+                  'when_changed = ["src/"]\n\n[[gate.step]]\nname = "needs pkg"\nrun = ["echo", "it ran"]\n'
                   'when_exists = "package.json"\n')
-        self.assertNotIn("push B H", self.run_tier(config, "push", ["docs/a.md"]).stdout)
+        out = self.run_tier(config, "push", ["docs/a.md"])
+        self.assertNotIn("push B H", out.stdout)
+        self.assertIn("not run: probe: nothing changed under src/\n", out.stdout)
+        self.assertIn("not run: needs pkg: no package.json in the tree\n", out.stdout)
         out = self.run_tier(config, "push", ["src/a.py"])
         self.assertIn("push B H src/a.py", out.stdout)
-        self.assertNotIn("pkg", out.stdout)
+        self.assertNotIn("it ran", out.stdout)
         (self.dir / "package.json").write_text("{}")
-        self.assertIn("pkg", self.run_tier(config, "commit", ["src/a.py"]).stdout)
+        self.assertIn("it ran", self.run_tier(config, "commit", ["src/a.py"]).stdout)
 
     def test_a_failing_step_shows_its_last_30_lines_and_its_rerun_command(self):
         config = '[[gate.step]]\nname = "suite"\nrun = ["sh", "-c", "seq 1 50; exit 4"]\n'
@@ -141,6 +144,24 @@ class Steps(unittest.TestCase):
         self.assertNotIn("\n20\n", out.stdout)
         self.assertIn("suite failed (exit 4)", out.stdout)
         self.assertIn("sh -c 'seq 1 50; exit 4'", out.stdout)
+
+    def test_the_steps_after_a_failing_one_are_named_as_not_run(self):
+        config = ('[[gate.step]]\nname = "first"\nrun = ["false"]\n\n[[gate.step]]\nname = "second"\nrun = ["true"]\n'
+                  '\n[[gate.step]]\nname = "never"\nrun = ["true"]\nwhen_exists = "nope"\n')
+        out = self.run_tier(config, "commit")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("not run: second: first failed\n", out.stdout)
+        self.assertIn("not run: never: no nope in the tree\n", out.stdout)
+
+    def test_changed_paths_keep_a_carriage_return_and_bytes_that_are_not_utf8(self):
+        config = '[[gate.step]]\nname = "probe"\nrun = ["sh", "-c", "printf %s \\"$CHANGED\\" | od -An -c"]\nwhen_changed = ["src/"]\n'
+        out = self.run_tier(config, "commit", ["src/a\rb\udce9"])
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertRegex(out.stdout, r"a\s+\\r\s+b\s+351")
+
+    def test_the_lintel_pin_selects_a_step_but_is_not_in_changed(self):
+        config = '[[gate.step]]\nname = "probe"\nrun = ["sh", "-c", "echo [$CHANGED]"]\nwhen_changed = [".lint-config"]\n'
+        self.assertIn("[a.py]", self.run_tier(config, "commit", [".lint-config", "a.py"]).stdout)
 
     def test_a_command_gets_its_arguments_and_an_unknown_one_names_the_choices(self):
         config = '[gate.commands.hello]\nrun = ["echo", "hello"]\n'

@@ -24,9 +24,119 @@ snapshots:
       style: primary
       start: 7
       end: 18
+  "from json import (\n    dumps,\n    loads,\n)\n":
+    labels:
+    - source: |-
+        from json import (
+            dumps,
+            loads,
+        )
+      style: primary
+      start: 0
+      end: 42
+    - source: json
+      style: secondary
+      start: 5
+      end: 9
+    - source: loads
+      style: secondary
+      start: 34
+      end: 39
+  "from json import dumps, load as read_json":
+    labels:
+    - source: from json import dumps, load as read_json
+      style: primary
+      start: 0
+      end: 41
+    - source: json
+      style: secondary
+      start: 5
+      end: 9
+    - source: load
+      style: secondary
+      start: 24
+      end: 28
+    - source: load as read_json
+      style: secondary
+      start: 24
+      end: 41
+  from json import loads:
+    labels:
+    - source: from json import loads
+      style: primary
+      start: 0
+      end: 22
+    - source: json
+      style: secondary
+      start: 5
+      end: 9
+    - source: loads
+      style: secondary
+      start: 17
+      end: 22
+  "raw = fix(json.loads(t))\ncfg = Config.model_validate(raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 10
+      end: 23
+  "raw = json.loads(t)\ncfg = Config.model_validate(defaults, raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\ncfg = Config.model_validate(other)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\ncfg = Config.model_validate(raw[\"config\"])\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\nif raw[\"id\"]:\n    cfg = Config.model_validate(raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\nprint(raw[\"id\"])\ncfg = Config.model_validate(raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\ntry:\n    x = [Row.model_validate(raw), raw[\"y\"]]\nexcept ValidationError:\n    pass\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)\nx = [Row.model_validate(raw), raw[\"y\"]]\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
+  "raw = json.loads(t)[\"config\"]\ncfg = Config.model_validate(raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 6
+      end: 19
   rows = json.load(f):
     labels:
     - source: json.load(f)
       style: primary
       start: 7
       end: 19
+  "self.raw = json.loads(t)\ncfg = Config.model_validate(self.raw)\n":
+    labels:
+    - source: json.loads(t)
+      style: primary
+      start: 11
+      end: 24

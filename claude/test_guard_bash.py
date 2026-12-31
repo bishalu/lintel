@@ -134,6 +134,17 @@ ALLOW = {
     "env -S with commit message words": "env -S 'git commit -m wip'",
 }
 
+# Known ways past the guard, listed in docs/gate.md#what-it-does-not-stop. The guard reads the command as it is typed, so
+# it lets these through. When it learns one, move the case to DENY and take it off that list.
+DOCUMENTED_LIMITS = {
+    "a flag held in a variable": 'f=--no-verify; git commit $f -m wip',
+    "defining a git alias": "git config alias.ci 'commit --no-verify'",
+    "using a git alias": 'git ci -m wip',
+    "a command run by find -exec": "find . -maxdepth 0 -exec git commit --no-verify -m wip ';'",
+    "a hook deleted after cd": 'cd .git && rm -f hooks/pre-commit',
+    "a commit made through GitHub's API": 'gh api -X PUT repos/o/r/contents/f -f message=x -f content=eA==',
+}
+
 # Denied only when LINTEL_OWNER is in the hook's own environment: each runs the git hooks or the gate.
 INHERITED_OWNER_DENY = {
     "commit": 'git commit -m wip',
@@ -266,6 +277,11 @@ class GuardBash(unittest.TestCase):
 
     def test_allows(self) -> None:
         for name, command in ALLOW.items():
+            with self.subTest(name):
+                self.assertEqual(decide(command), "pass", command)
+
+    def test_documented_limits_are_still_limits(self) -> None:
+        for name, command in DOCUMENTED_LIMITS.items():
             with self.subTest(name):
                 self.assertEqual(decide(command), "pass", command)
 

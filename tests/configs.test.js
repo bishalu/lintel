@@ -33,7 +33,7 @@ test('size caps fire just above the cap', async () => {
 });
 
 test('react config adds hooks rules and the timer-ordering ban', async () => {
-  const { ids, messages } = await ruleIds('../react/index.js', 'src/Bad.tsx');
+  const { ids, messages } = await ruleIds('../react/index.js', 'src/Component.tsx');
   assert.ok(ids.has('react-hooks/rules-of-hooks'));
   assert.ok(messages.some((m) => m.ruleId === 'lintel/no-timer-ordering' && /render order/.test(m.message)));
 });
@@ -50,18 +50,18 @@ test("a repo's own no-restricted-syntax/imports does not drop lintel's bans", as
     },
   };
   const eslint = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...react, repoBans] });
-  const [result] = await eslint.lintFiles(['src/Bad.tsx']);
+  const [result] = await eslint.lintFiles(['src/Component.tsx']);
   assert.ok(result.messages.some((m) => m.ruleId === 'lintel/no-timer-ordering'), JSON.stringify(result.messages));
 });
 
 test('next config loads and keeps react + base rules', async () => {
-  const { ids } = await ruleIds('../next/index.js', 'src/Bad.tsx');
+  const { ids } = await ruleIds('../next/index.js', 'src/Component.tsx');
   assert.ok(ids.has('react-hooks/rules-of-hooks'));
 });
 
 test('astro config parses .astro files and applies base rules', async () => {
   const { ids } = await ruleIds('../astro/index.js', 'src/Page.astro');
-  assert.ok(ids.has('lintel/no-silent-config-fallback'));
+  for (const id of ['lintel/no-silent-config-fallback', '@typescript-eslint/no-explicit-any']) assert.ok(ids.has(id), id);
 });
 
 test('node config loads', async () => {

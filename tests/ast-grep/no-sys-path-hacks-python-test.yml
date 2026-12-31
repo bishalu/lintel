@@ -2,6 +2,19 @@ id: no-sys-path-hacks-python
 valid:
   - 'print(os.environ["PYTHONPATH"])'
   - 'os.environ["MODE"] = "test"'
+  - 'os.environ.pop("PYTHONPATH", None)'
+  - 'del os.environ["PYTHONPATH"]'
+  - 'same = os.environ["PYTHONPATH"] == ROOT'
+  - 'settings["PYTHONPATH"] = ROOT'
+  - 'subprocess.run(cmd, env={"MODE": "test"})'
+  - 'os.environ.update({"MODE": "test"})'
+  - 'names = {"PYTHONPATH": "the import path"}'
+  - 'os.environ.update(other)'
 invalid:
   - "os.environ['PYTHONPATH'] = ROOT"
   - 'environ["PYTHONPATH"] = ROOT'
+  # Known false negative: set through a dict.
+  - 'os.environ.update({"PYTHONPATH": "."})'
+  - 'os.environ.update(PYTHONPATH=".")'
+  - 'subprocess.run(cmd, env={"PYTHONPATH": "."})'
+  - 'subprocess.run(cmd, env={**os.environ, "PYTHONPATH": ROOT})'

@@ -5,7 +5,7 @@ message: >-
   pgrep/pkill -f with an unanchored pattern also matches editors, tails and this script. Anchor the full
   command line (pgrep -f '^python -m app.train') or track the job with a PID file (pkill -F run/train.pid).
 note: Patterns held in variables are not checked.
-url: https://github.com/bishalu/lintel/blob/v0.3.1/rules/anchored-process-match/README.md
+url: https://github.com/bishalu/lintel/blob/v0.4.0/rules/anchored-process-match/README.md
 utils:
   operand:
     any:
@@ -16,21 +16,45 @@ utils:
       - kind: simple_expansion
       - kind: expansion
     not:
-      regex: ^-
+      any:
+        - regex: ^-
+        # The value of an option, as in `-u alice`, is not the pattern.
+        - follows:
+            kind: word
+            regex: ^(-[a-z]*[uUgGPstdFr]|--(signal|euid|uid|group|pgroup|parent|session|terminal|delimiter|pidfile|ns|nslist|runstates))$
+  matcher:
+    kind: word
+    regex: ^(.*/)?(pgrep|pkill)$
 rule:
   kind: command
-  all:
-    - has:
-        field: name
-        regex: ^(pgrep|pkill)$
-    - has:
-        kind: word
-        regex: ^(-[^-]*f|--full$)
-    - has:
-        matches: operand
-        not:
-          any:
-            - follows:
-                stopBy: end
-                matches: operand
-            - regex: ^['"]?[\^$]
+  any:
+    # pkill -f worker
+    - all:
+        - has: {field: name, regex: ^(.*/)?(pgrep|pkill)$}
+        - has: {kind: word, regex: '^(-[^-]*f|--full$)'}
+        - has:
+            matches: operand
+            not:
+              any:
+                - follows: {stopBy: end, matches: operand}
+                - regex: ^['"]?[\^$]
+    # sudo pkill -f worker
+    - all:
+        - has:
+            field: name
+            regex: ^(.*/)?(sudo|doas|nohup|exec|command|env|nice|setsid|time|timeout)$
+        - has:
+            kind: word
+            regex: ^(-[^-]*f|--full$)
+            follows: {stopBy: end, matches: matcher}
+        - has:
+            matches: operand
+            follows: {stopBy: end, matches: matcher}
+            not:
+              any:
+                - matches: matcher
+                - follows:
+                    stopBy: {matches: matcher}
+                    matches: operand
+                    not: {matches: matcher}
+                - regex: ^['"]?[\^$]

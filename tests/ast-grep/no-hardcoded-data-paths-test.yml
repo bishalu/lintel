@@ -3,8 +3,31 @@ valid:
   - '"""Reads from /home/<user>/data by default."""'
   - 'P = settings.data_root / "catalog.json"'
   - 'R = "./data/x"'
+  # Known false positive: web routes with one segment, or a route parameter.
+  - 'R = "/home/dashboard"'
+  - 'R = ''/Users/profile'''
+  - 'R = "/home/:section/items"'
+  - |
+    T = """/home/dashboard shows
+    a/b tests"""
+  # Known false positive: a bare drive root, a short pair and a regular expression.
+  - 'R = "C:/"'
+  - 'R = "a:/b"'
+  - 'R = "x:\\d+"'
+  - 'R = r"x:\d\d"'
+  - 'S = "/media/uploads/cat.png"'
 invalid:
   - 'CATALOG = Path("/home/alice/projects/app/data/catalog.json")'
   - 'CKPT = "/mnt/d/experiments/best.pt"'
   - 'OUT = f"~/outputs/{run}"'
   - 'WIN = "C:\\Users\\alice\\data"'
+  - 'P = "/home/alice/data"'
+  - 'P = "/Users/me/x"'
+  - 'P = f"/home/{user}/data"'
+  # Known limit: a deep web route looks the same as a home directory.
+  - 'R = "/home/dashboard/settings"'
+  - 'P = "D:/data"'
+  - 'P = r"c:\users\me"'
+  # Known false negative: macOS mounts.
+  - 'P = "/Volumes/data/train.csv"'
+  - 'P = "/Volumes/My Drive/train.csv"'

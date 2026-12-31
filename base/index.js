@@ -26,6 +26,13 @@ export const sourceRules = {
   'lintel/model-id-registry': 'warn',
 };
 
+/** The TypeScript rules that need no type information, so they also run in .astro frontmatter. */
+export const typescriptRules = {
+  '@typescript-eslint/no-explicit-any': 'error',
+  '@typescript-eslint/no-non-null-assertion': 'error',
+  '@typescript-eslint/ban-ts-comment': ['error', { 'ts-expect-error': 'allow-with-description', minimumDescriptionLength: 10 }],
+};
+
 export default [
   {
     name: 'lintel/base/ignores',
@@ -43,12 +50,7 @@ export default [
     files: TYPESCRIPT,
     languageOptions: { parser: tseslint.parser, parserOptions: { projectService: true } },
     plugins: { '@typescript-eslint': tseslint.plugin },
-    rules: {
-      '@typescript-eslint/no-explicit-any': 'error',
-      '@typescript-eslint/no-non-null-assertion': 'error',
-      '@typescript-eslint/ban-ts-comment': ['error', { 'ts-expect-error': 'allow-with-description', minimumDescriptionLength: 10 }],
-      '@typescript-eslint/no-floating-promises': 'error',
-    },
+    rules: { ...typescriptRules, '@typescript-eslint/no-floating-promises': 'error' },
   },
   {
     name: 'lintel/base/tests',

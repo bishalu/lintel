@@ -12,6 +12,54 @@ snapshots:
       style: primary
       start: 5
       end: 21
+  M = "chatgpt-4o-latest":
+    labels:
+    - source: chatgpt-4o-latest
+      style: primary
+      start: 5
+      end: 22
+  M = "gpt-4o-2024-08-06":
+    labels:
+    - source: gpt-4o-2024-08-06
+      style: primary
+      start: 5
+      end: 22
+  M = "o3":
+    labels:
+    - source: o3
+      style: primary
+      start: 5
+      end: 7
+  M = "o4-mini":
+    labels:
+    - source: o4-mini
+      style: primary
+      start: 5
+      end: 12
+  "M = \"openai.gpt-oss-120b-1:0\"":
+    labels:
+    - source: openai.gpt-oss-120b-1:0
+      style: primary
+      start: 5
+      end: 28
+  M = "openai/gpt-5":
+    labels:
+    - source: openai/gpt-5
+      style: primary
+      start: 5
+      end: 17
+  "M = \"openai:gpt-5\"":
+    labels:
+    - source: openai:gpt-5
+      style: primary
+      start: 5
+      end: 17
+  M = "openrouter/anthropic/claude-sonnet-5-5":
+    labels:
+    - source: openrouter/anthropic/claude-sonnet-5-5
+      style: primary
+      start: 5
+      end: 43
   "resp = client.messages.create(model=\"claude-haiku-5-5\", messages=m)":
     labels:
     - source: claude-haiku-5-5

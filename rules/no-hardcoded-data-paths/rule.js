@@ -1,8 +1,10 @@
 import { docsUrl, fileMatches, globsOption, isModuleSpecifier } from '../../lib/shared.js';
 
 const NAME = 'no-hardcoded-data-paths';
-// Machine-specific roots: Linux/WSL homes and mounts, macOS homes, tilde, Windows drives.
-export const MACHINE_PATH = /^(?:\/home\/[^/]+|\/root\/|\/mnt\/[a-z]|\/Users\/[^/]+|~\/|[A-Za-z]:[\\/])/;
+// Machine-specific roots: Linux/WSL homes and mounts, macOS homes and volumes, tilde, Windows drives. A home directory needs a
+// slash after the user, because '/home/dashboard' is a web route. A lower-case drive needs a folder of two letters
+// or more and a slash after it, because 'x:\\d+' is a regular expression.
+export const MACHINE_PATH = /^(?:\/home\/[^/\s:]+\/|\/root\/|\/mnt\/[a-z]|\/Users\/[^/\s:]+\/|\/Volumes\/[^/\n:]+\/|~\/|[A-Z]:[\\/]+[^\\/\s'\"]|[a-z]:[\\/]+[\w .-]{2,}[\\/])/;
 
 /** @type {import('eslint').Rule.RuleModule} */
 export default {

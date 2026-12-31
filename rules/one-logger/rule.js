@@ -1,6 +1,7 @@
-import { docsUrl, fileMatches, globsOption } from '../../lib/shared.js';
+import { docsUrl, fileMatches, globsOption, isGlobalValue } from '../../lib/shared.js';
 
 const NAME = 'one-logger';
+const CONSOLE = new Set(['console']);
 
 /** @type {import('eslint').Rule.RuleModule} */
 export default {
@@ -17,11 +18,12 @@ export default {
   },
   create(context) {
     if (fileMatches(context, context.options[0]?.loggerFiles)) return {};
+    const check = (node, value) => {
+      if (isGlobalValue(value, CONSOLE, context.sourceCode)) context.report({ node, messageId: 'console' });
+    };
     return {
-      'MemberExpression[object.type="Identifier"][object.name="console"]': (node) =>
-        context.report({ node, messageId: 'console' }),
-      'VariableDeclarator[init.type="Identifier"][init.name="console"]': (node) =>
-        context.report({ node, messageId: 'console' }),
+      MemberExpression: (node) => check(node, node.object),
+      VariableDeclarator: (node) => check(node, node.init),
     };
   },
 };

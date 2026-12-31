@@ -3,6 +3,10 @@ valid:
   - '# PYTHONPATH= is mentioned in a comment only'
   - 'uv run python -m pkg.train'
   - 'echo "set PYTHONPATH=src to run it the old way"'
+  - 'unset PYTHONPATH'
+  - 'echo "$PYTHONPATH"'
+  - 'MY_PYTHONPATH=src ./run'
+  - 'PYTHONPATH_EXTRA=src ./run'
 invalid:
   - 'export PYTHONPATH="${SCRIPT_DIR}:${PROJECT_ROOT}:${PYTHONPATH:-}"'
   - |

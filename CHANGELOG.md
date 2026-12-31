@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.4.0 - 2026-12-30
+
+**If you use the gate on a Mac, upgrade.** Under the bash 3.2 that macOS comes with, the v0.3 gate could crash after the
+secret scan, skip every later check and still let the commit through. A newer bash first on `PATH`, such as Homebrew's,
+avoids it.
+
+### The gate
+- It runs under bash 3.2, on Linux and macOS, Intel and Arm. `--install` downloads gitleaks for each of them against a
+  pinned checksum.
+- A run that ends before its last line fails, whatever its exit code was.
+- A new lintel pin that cannot be confirmed as a published release is refused. Before, it only warned, and on a Mac
+  without `timeout` it never checked. The old pin's judge judges the bump to this release, so this applies from the bump
+  after it.
+- That check now needs a full URL or an absolute path, and a `vMAJOR.MINOR.PATCH` tag.
+- Files it used to pass over are now checked: a link replaced by a file, and a name with a quote, tab, backslash or
+  newline in it.
+- The first commit of a repo or an orphan branch is scanned for secrets, linted and run through your steps.
+- Only settings in the commit count. Before, Ruff and shellcheck could pick up an untracked file in the checkout. A repo
+  with no Ruff config at its root now gets lintel's base rules.
+- `CHANGED` and `when_changed` include deleted files and both names of a renamed one. A step that opens these files has
+  to check that they exist.
+- It names each step it did not run and why, and says so when the ast-grep rules are off.
+- `--install` always puts gitleaks where the pre-push hook looks for it.
+- It says in one line which tool is missing or too old: Python 3.11, git 2.38 or uvx. uvx is now always needed.
+- `scripts/check` changed: run `./scripts/check --sync-guard` with the bump. It copies the agent guard too,
+  which had a small fix. The hooks did not change.
+
+### Rules that may report something new
+Baselines cannot grow, so fix these, or have the owner add a dated suppression.
+- `validate-external-data`: `Date.parse`, `URL.parse` and the `parse` of `path`, `url`, `querystring` and `qs` no longer
+  count as validation. `.then(JSON.parse)`, `window.JSON.parse` and `res['json']()` are seen. In Python, `from json import
+  load` or `loads` is flagged (write `import json`), and so is a statement that validates `raw` and also uses it raw.
+- `no-silent-config-fallback`: sees a default behind a cast, `?.`, a string method, `Number()` or `parseInt()`, and
+  `const env = process.env`, `X ? X : d`, `??=` and `||=`. It follows a `const` one step: `const port = process.env.PORT`,
+  then `port || 3000`. A new ast-grep rule flags `os.environ["X"] if "X" in os.environ else d` in Python.
+- `model-id-registry`: flags `o1`, `o3`, `o4`, `chatgpt-*`, `gpt-oss-*` and IDs with a vendor or gateway in front.
+- `one-logger`: flags `console` reached through `globalThis`, `window`, `self` or `global`, or behind a cast.
+- `anchored-process-match`: sees `/usr/bin/pkill`, and `pkill` behind `sudo`, `nohup` and similar.
+- `no-hardcoded-data-paths`: flags `/Volumes/<name>/`.
+- `no-sys-path-hacks`: flags `PYTHONPATH` set through `os.environ.update` or an `env={...}` argument.
+
+### Rules that no longer report good code
+A suppression may now be unused, or a baseline count too high. Delete the comment, or prune the baseline.
+- `validate-external-data`: a value typed `unknown`, a variable that only goes to a schema, a cast or `.catch()` before
+  the schema, and a Python variable that the next statement validates.
+- `validate-external-data`: Valibot and TypeBox, and validation in the next `.then(...)`.
+- `no-silent-config-fallback`: `||` used only as a condition, and `undefined`, `null` or another variable as the other
+  value. A chain is one finding.
+- `no-timer-ordering`: another object's `setTimeout`, such as `server.setTimeout(120000)`.
+- `no-hardcoded-data-paths`: `/home/x` with nothing after the name, which may be a web route, `/home/:id/...`,
+  and strings that only look like a Windows drive, such as `x:\\d+`. A lower-case drive now needs two path parts.
+- `model-id-registry`: a string that only starts like a model ID, such as `gpt-5-column`.
+- `one-logger`: a `console` or `window` that the file declares itself.
+- `anchored-process-match`: `-u alice` before an anchored pattern.
+
+`deploy-bundle-contents` was a recipe and never a rule, so it moved to
+[docs/recipes](docs/recipes/deploy-bundle-contents.md).
+
+### The project
+- [Setup steps](docs/gate.md#set-up-a-project) for a project that has no gate yet. A test runs them as written.
+- The Astro config also refuses `any`, `x!` and bare `@ts-` comments in frontmatter. It does not read `<script>` blocks.
+- CI runs every check on Linux and macOS.
+- MIT license.
+- The gate's reference is now [docs/gate.md](docs/gate.md), which also lists what the gate cannot stop. A test holds
+  that list to what the agent guard does.
+- `python/run_tests.py` runs each test in its own process and several at once (`--jobs`, `--shard I/N`), and fails when
+  it finds no tests. `LINTEL_TESTS_REQUIRE_TOOLS=1` makes a missing tool a failure.
+
 ## 0.3.1 - 2026-12-23
 
 - `./scripts/check --install` fetches lintel when `.lint-config` is empty, as it is in a fresh clone or linked

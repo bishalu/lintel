@@ -1,12 +1,10 @@
-import { docsUrl } from '../../lib/shared.js';
+import { docsUrl, isGlobalValue } from '../../lib/shared.js';
 
 const NAME = 'no-timer-ordering';
+const TIMER = new Set(['setTimeout']);
 
 const isZeroDelay = (args) =>
-  args.length === 1 || (args.length > 1 && args[1].type === 'Literal' && args[1].value === 0);
-const isSetTimeout = (callee) =>
-  (callee.type === 'Identifier' && callee.name === 'setTimeout') ||
-  (callee.type === 'MemberExpression' && !callee.computed && callee.property.name === 'setTimeout');
+  (args.length === 1 && args[0].type !== 'SpreadElement') || (args.length > 1 && args[1].type === 'Literal' && args[1].value === 0);
 
 /** @type {import('eslint').Rule.RuleModule} */
 export default {
@@ -23,7 +21,7 @@ export default {
   create(context) {
     return {
       CallExpression(node) {
-        if (isSetTimeout(node.callee) && isZeroDelay(node.arguments)) {
+        if (isGlobalValue(node.callee, TIMER, context.sourceCode) && isZeroDelay(node.arguments)) {
           context.report({ node, messageId: 'timer' });
         }
       },

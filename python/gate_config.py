@@ -12,7 +12,7 @@
 REV is a commit or tree-ish; its lintel.toml is read with `git show REV:lintel.toml`. With none, every setting takes its
 default and the engine says so. The strict reader fails on an unknown key or a wrong type, naming the key.
 
-lintel.toml (python/README.md#linteltoml):
+lintel.toml (docs/gate.md#linteltoml):
 
   [gate]
   docs = "AGENTS.md#when-a-check-blocks-you"   # where messages point
@@ -30,7 +30,7 @@ lintel.toml (python/README.md#linteltoml):
   run = ["npm", "run", "-s", "lint"]
   tiers = ["commit", "push"]                    # default both
   when_exists = "package.json"                  # optional: run only when this path exists in the tree
-  when_changed = ["src/", "tests/"]             # optional: run only when a changed path starts with one of these
+  when_changed = ["src/", "tests/"]             # optional: run only when a changed path is one of these or under it
   offline = true                                # optional: UV_OFFLINE=1
 
   [gate.commands.heavy]                         # ./scripts/check --heavy [args]
@@ -40,8 +40,10 @@ lintel.toml (python/README.md#linteltoml):
   name = "light venv"
   run = ["bash", "scripts/gate/install-light.sh"]
 
-Steps run in the temporary tree with WT, BASE, HEAD, ROOT (the checkout), LINTEL, GATE_TIER and CHANGED (the changed
-paths, one per line) in their environment. A failing step shows its last 30 lines and the command to rerun it.
+Steps run in the temporary tree with WT, BASE, HEAD, ROOT (the checkout), LINTEL, GATE_TIER and CHANGED in their
+environment. CHANGED is every changed path but the .lint-config pin, one per line: a deleted file is listed though it is
+gone from the tree, and a name that holds a newline takes two lines (`git diff -z --name-only --no-renames` is exact).
+A failing step shows its last 30 lines and the command to rerun it. A step that does not run is named with the reason.
 """
 
 from __future__ import annotations
@@ -251,16 +253,21 @@ def shell(gate: Gate) -> str:
     ]) + "\n"
 
 
-def wanted(step: Step, wt: Path, changed: list[str]) -> bool:
+def unmet(step: Step, wt: Path, changed: list[str]) -> str:
+    """Why step's conditions keep it from running, or nothing."""
     if step.when_exists and not any((wt / path).exists() for path in step.when_exists):
-        return False
-    return not step.when_changed or any(path == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/")
-                                        for path in changed for prefix in step.when_changed)
+        return f"no {' or '.join(step.when_exists)} in the tree"
+    if step.when_changed and not any(path == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/")
+                                     for path in changed for prefix in step.when_changed):
+        return f"nothing changed under {' or '.join(step.when_changed)}"
+    return ""
 
 
 def run_steps(chosen: list[Step], wt: Path, env: dict[str, str], changed: list[str], docs: str) -> int:
+    failed = ""
     for step in chosen:
-        if not wanted(step, wt, changed):
+        if why := unmet(step, wt, changed) or (failed and f"{failed} failed"):
+            sys.stdout.write(f"\nnot run: {step.name}: {why}\n")
             continue
         sys.stdout.write(f"\n== {step.name}\n")
         sys.stdout.flush()
@@ -273,8 +280,8 @@ def run_steps(chosen: list[Step], wt: Path, env: dict[str, str], changed: list[s
         sys.stdout.write("\n".join(lines[-30:]) + "\n")
         sys.stdout.write(f"{step.name} failed (exit {log.returncode}). Run it alone from the repo root for the full "
                          f"output: {shlex.join(step.run)}\nSee {docs}\n")
-        return 1
-    return 0
+        failed = step.name
+    return 1 if failed else 0
 
 
 def main(argv: Sequence[str]) -> int:
@@ -305,9 +312,10 @@ def main(argv: Sequence[str]) -> int:
         sys.stdout.write(f"lintel.toml: {error}\n")
         return 2
     wt = (args.wt or Path.cwd()).resolve()
-    changed = [p for p in args.changed_from.read_text().split("\0") if p] if args.changed_from else []
-    env = {**os.environ, "WT": str(wt), "BASE": args.base, "HEAD": args.head, "CHANGED": "\n".join(changed),
-           "GATE_TIER": args.tier or ""}
+    listed = args.changed_from.read_bytes().decode(errors="surrogateescape") if args.changed_from else ""
+    changed = [path for path in listed.split("\0") if path]
+    env = {**os.environ, "WT": str(wt), "BASE": args.base, "HEAD": args.head, "GATE_TIER": args.tier or "",
+           "CHANGED": "\n".join(path for path in changed if path != ".lint-config")}
     if args.tier in TIERS:
         return run_steps([s for s in gate.steps if args.tier in s.tiers], wt, env, changed, gate.docs)
     if args.tier == "install":

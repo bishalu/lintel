@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import shutil
@@ -870,10 +871,36 @@ class BaselineGuard(unittest.TestCase):
         git(self.dir, "config", "diff.submodule", "diff")
         self.assertPasses(self.guard("--base", base, "--head", head, LINTEL_OWNER="1"), "allowed: .lint-config")
 
+    def test_a_comment_in_a_file_with_an_odd_name_is_judged(self):
+        for name in ('quo"te.py', "ta\tb.py", "back\\slash.py", "new\nline.py"):
+            with self.subTest(name):
+                self.write(name, "import os  # noqa: F401\n")
+                self.assertFails(self.guard(), "lacks `reason=")
+                self.write(name, f"import os  # noqa: F401  reason=x; {PAST}\n")
+                self.assertFails(self.guard(LINTEL_OWNER="1"), "expired on 2000-01-01")
+                self.write(name, f"import os  # noqa: F401  reason=x; {FUTURE}\n")
+                self.assertPasses(self.guard(LINTEL_OWNER="1"))
+                git(self.dir, "rm", "-q", "-f", name)
+
+    def test_a_committed_file_name_that_is_not_utf8_is_judged(self):
+        """Built in the index, because a Mac's disk refuses the name but a commit can still hold it."""
+        script = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.dir, capture_output=True, check=True,
+                                input=b"#!/bin/bash\necho hi  # noqa\n").stdout.strip()
+        git(self.dir, "update-index", "--add", "--cacheinfo", b"100755," + script + b",run\xe9")
+        git(self.dir, "commit", "-q", "--no-verify", "-m", "a name that is not UTF-8")
+        result = self.guard("--base", "HEAD~1", "--head", "HEAD")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("`# noqa` lacks", result.stdout)
+
     def test_a_file_name_that_is_not_utf8_is_judged(self):
         name = os.fsencode(self.dir) + b"/run\xe9"
-        with open(name, "wb") as script:
-            script.write(b"#!/bin/bash\necho hi  # noqa\n")
+        try:
+            with open(name, "wb") as script:
+                script.write(b"#!/bin/bash\necho hi  # noqa\n")
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("this disk refuses a file name that is not UTF-8")
         git(self.dir, "add", "-A")
         result = self.guard()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
